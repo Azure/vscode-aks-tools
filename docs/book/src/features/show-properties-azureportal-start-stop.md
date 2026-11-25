@@ -22,7 +22,13 @@ Right-click your Azure subscription > **Create Cluster** > **Create Cluster From
 
 ## Create cluster
 
-Right-click your Azure subscription > **Create Cluster** > **Create Cluster From VS Code** to start a two-step wizard where you enter a valid cluster name and select an existing resource group. The deployment page keeps the selected cluster details visible, retries transient status errors, and preserves the Azure Portal link if status tracking is lost. After successful creation, you can navigate to the cluster in the portal or merge it directly into your kubeconfig.
+Right-click your Azure subscription > **Create Cluster** > **Create Cluster From VS Code** to start a two-step wizard where you enter a valid cluster name and select an existing resource group. The deployment page keeps the selected cluster details visible, shows creation progress and any loading, preparation, or deployment errors, and retries transient status errors. If creating a new resource group fails, cluster creation stops and its error remains visible.
+
+**View deployment in Azure portal** is available only after Azure accepts deployment submission and remains available if later status tracking fails. Explicit submission rejections appear in the panel without a link to a nonexistent deployment. If a transport or server error leaves submission status unclear, the panel checks the deployment status before treating creation as failed and warns to verify the resource group in Azure Portal before retrying if acceptance cannot be confirmed. After successful creation, you can navigate to the cluster in the portal or merge it directly into your kubeconfig.
+
+On confirmed failure, **Create in Azure Portal** opens a new creation flow with additional configuration options. It does not resume or clean up the failed attempt. If status tracking is lost, check the existing deployment before starting another creation.
+
+If a cluster filter is active, the new cluster is added only after creation succeeds. Failed or cancelled creation and lost status tracking leave the filter unchanged.
 
 ![Step 1: Create Cluster Name](../resources/vscode-create-cluster-step-1.png)
 

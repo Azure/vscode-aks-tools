@@ -133,6 +133,10 @@
     padding-right: 5px;
 }
 
+.errorMessage {
+    white-space: pre-line;
+}
+
 .buttonContainer {
     margin-top: 1rem;
     display: flex;
