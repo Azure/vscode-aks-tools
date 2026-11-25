@@ -23,6 +23,7 @@ import * as l10n from "@vscode/l10n";
 interface CreateClusterInputProps {
     locations: string[];
     resourceGroups: ResourceGroup[];
+    portalCreateUrl: string;
     eventHandlers: EventHandlers<EventDef>;
     vscode: MessageSink<ToVsCodeMsgDef>;
 }
@@ -133,15 +134,18 @@ export function CreateClusterInput(props: CreateClusterInputProps) {
         e.preventDefault();
         const parameters = validate();
         if (isNothing(parameters)) return;
-        props.vscode.postCreateClusterRequest(parameters.value);
         props.eventHandlers.onSetCreating({ parameters: parameters.value });
+        props.vscode.postCreateClusterRequest(parameters.value);
     }
 
     return (
         <>
             <form className={styles.createForm} onSubmit={handleSubmit}>
                 <div className={styles.inputContainer}>
-                    <CreateClusterPresetInput onPresetSelected={handlePresetSelection}></CreateClusterPresetInput>
+                    <CreateClusterPresetInput
+                        onPresetSelected={handlePresetSelection}
+                        portalCreateUrl={props.portalCreateUrl}
+                    />
                     <label htmlFor="cluster-details" className={styles.clusterDetailsLabel}>
                         {l10n.t("Cluster details")}
                     </label>

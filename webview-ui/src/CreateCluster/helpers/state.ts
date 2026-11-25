@@ -7,6 +7,7 @@ import {
 } from "../../../../src/webview-contract/webviewDefinitions/createCluster";
 import { WebviewStateUpdater } from "../../utilities/state";
 import { getWebviewMessageContext } from "../../utilities/vscode";
+import * as l10n from "@vscode/l10n";
 
 export enum Stage {
     Uninitialized,
@@ -66,8 +67,11 @@ export const stateUpdater: WebviewStateUpdater<"createCluster", EventDef, Create
         setInitialized: (state) => ({ ...state, stage: Stage.CollectingInput }),
         setCreating: (state, args) => ({
             ...state,
+            stage: Stage.Creating,
             createParams: args.parameters,
-            message: "Sending create cluster request",
+            message: l10n.t("Sending create cluster request"),
+            deploymentPortalUrl: null,
+            createdCluster: null,
         }),
         setMergingKubeconfig: (state) => ({ ...state, isMergingKubeconfig: true }),
     },

@@ -22,7 +22,13 @@ Right-click your Azure subscription > **Create Cluster** > **Create Cluster From
 
 ## Create cluster
 
-Right-click your Azure subscription > **Create Cluster** > **Create Cluster From VS Code**, which starts a 2-step wizard for you to enter a valid cluster name and select an existing resource group. The VS Code experience will then notify user with the deployment progress and present you with the **Navigate to Portal** link when it completes successfully.
+Right-click your Azure subscription > **Create Cluster** > **Create Cluster From VS Code**, which starts a 2-step wizard for you to enter a valid cluster name and select an existing resource group. The panel shows creation progress and any loading, preparation, or deployment errors. If creating a new resource group fails, cluster creation stops and its error remains visible.
+
+**View deployment in Azure portal** is available only after Azure accepts deployment submission and remains available if later status tracking fails. Submission rejections appear in the panel without a link to a nonexistent deployment. After successful creation, **Navigate to Portal** opens the cluster.
+
+On failure, **Create in Azure Portal** opens a new creation flow with additional configuration options. It does not resume or clean up the failed attempt. If status tracking is lost, check the existing deployment before starting another creation.
+
+If a cluster filter is active, the new cluster is added only after creation succeeds. Failed or cancelled creation and lost status tracking leave the filter unchanged.
 
 ![Step 1: Create Cluster Name](../resources/vscode-create-cluster-step-1.png)
 

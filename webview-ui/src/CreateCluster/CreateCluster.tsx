@@ -72,6 +72,7 @@ export function CreateCluster(initialState: InitialState) {
                     <CreateClusterInput
                         locations={state.locations!}
                         resourceGroups={state.resourceGroups!}
+                        portalCreateUrl={state.portalCreateUrl}
                         eventHandlers={eventHandlers}
                         vscode={vscode}
                     />
@@ -80,6 +81,9 @@ export function CreateCluster(initialState: InitialState) {
                 return (
                     <>
                         <h3>{l10n.t("Creating Cluster")}</h3>
+                        <p role="status" aria-live="polite">
+                            {state.message}
+                        </p>
                         {getDeploymentLink()}
                         <ProgressRing />
                     </>
@@ -88,8 +92,18 @@ export function CreateCluster(initialState: InitialState) {
                 return (
                     <>
                         <h3>{l10n.t("Error Creating Cluster")}</h3>
-                        <p>{state.message}</p>
+                        <p role="alert">{state.message}</p>
                         {getDeploymentLink()}
+                        <p>
+                            <a href={state.portalCreateUrl} target="_blank" rel="noopener noreferrer">
+                                {l10n.t("Create in Azure Portal")}
+                            </a>
+                        </p>
+                        <p>
+                            {l10n.t(
+                                "Starts a new cluster creation flow with more configuration options. It does not resume or clean up this attempt.",
+                            )}
+                        </p>
                     </>
                 );
             case Stage.TrackingLost:
