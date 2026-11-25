@@ -3,6 +3,7 @@ import { WebviewDefinition } from "../webviewTypes";
 export interface InitialState {
     subscriptionId: string;
     subscriptionName: string;
+    portalCreateUrl: string;
 }
 
 export interface ResourceGroup {
