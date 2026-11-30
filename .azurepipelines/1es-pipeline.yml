@@ -9,6 +9,14 @@ resources:
           ref: refs/tags/release
 
 parameters:
+    - name: npmRegistry
+      displayName: Release npm registry URL
+      type: string
+      default: $(AZURE_ARTIFACTS_FEED)
+    - name: publish
+      displayName: Publish to Marketplace and create GitHub release
+      type: boolean
+      default: false
     - name: nodeVersion
       type: string
       default: 22.x
@@ -38,8 +46,10 @@ extends:
               jobs:
                   - job: HostJob
                     variables:
-                        NPM_CONFIG_REGISTRY: https://packagefeedproxy.microsoft.io/npm/
+                        NPM_CONFIG_REGISTRY: ${{ parameters.npmRegistry }}
+                        NPM_CONFIG_USERCONFIG: $(Agent.TempDirectory)/aks-official.npmrc
                         NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
+                        NPM_CONFIG_CACHE: $(Agent.TempDirectory)/aks-npm-cache-$(System.JobId)-$(System.JobAttempt)
                     templateContext:
                         outputs:
                             - output: pipelineArtifact
@@ -68,15 +78,7 @@ extends:
                         # BUILD, PACKAGE, AND STAGE VSIX
                         # =====================================================
 
-                        # Confirm the job-level CFS settings are inherited by npm before dependency installation.
-                        - script: |
-                              set -e
-                              npm config get registry
-                              npm config get replace-registry-host
-                          displayName: Verify npm registry configuration
-
-                        - script: npm run install:all
-                          displayName: Install npm dependencies
+                        - template: templates/npm-ci.yml
 
                         - script: npm run webpack
                           displayName: Run webpack
@@ -157,8 +159,9 @@ extends:
 
                         - task: AzureCLI@2
                           displayName: "Get AzDO User ID"
+                          condition: and(succeeded(), ${{ eq(parameters.publish, true) }})
                           inputs:
-                              azureSubscription: AKS-VsCode-Release
+                              azureSubscription: VSCode-Marketplace-Publish
                               scriptType: pscore
                               scriptLocation: inlineScript
                               inlineScript: |
@@ -166,8 +169,9 @@ extends:
 
                         - task: AzureCLI@2
                           displayName: "Publish VSIX to Marketplace"
+                          condition: and(succeeded(), ${{ eq(parameters.publish, true) }})
                           inputs:
-                              azureSubscription: AKS-VsCode-Release
+                              azureSubscription: VSCode-Marketplace-Publish
                               scriptType: bash
                               scriptLocation: inlineScript
                               inlineScript: |
@@ -182,6 +186,7 @@ extends:
 
                         - task: GithubRelease@1
                           displayName: "Create GitHub Release"
+                          condition: and(succeeded(), ${{ eq(parameters.publish, true) }})
                           inputs:
                               gitHubConnection: AKS-VsCode-Release-GH-SVC
                               repositoryName: Azure/vscode-aks-tools
