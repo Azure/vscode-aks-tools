@@ -30,6 +30,7 @@ import { ClusterFilter } from "./config";
 import { DiagnosticSettingsResource } from "@azure/arm-monitor";
 import { parseResource } from "../../azure-api-utils";
 import * as k8s from "vscode-kubernetes-tools-api";
+import * as l10n from "@vscode/l10n";
 
 export interface KubernetesClusterInfo {
     readonly name: string;
@@ -214,6 +215,40 @@ export async function getKubeconfigYaml(
     return managedCluster.aadProfile
         ? getAadKubeconfig(client, resourceGroup, managedCluster.name)
         : getNonAadKubeconfig(client, resourceGroup, managedCluster.name);
+}
+
+export async function getClusterKubeconfig(
+    treeNode: Pick<AksClusterTreeNode, "subscriptionId" | "resourceGroupName" | "name">,
+): Promise<string | undefined> {
+    const sessionProvider = await getReadySessionProvider();
+    if (failed(sessionProvider)) {
+        vscode.window.showErrorMessage(sessionProvider.error);
+        return;
+    }
+
+    const properties = await longRunning(l10n.t(`Getting properties for cluster {0}.`, treeNode.name), () =>
+        getManagedCluster(sessionProvider.result, treeNode.subscriptionId, treeNode.resourceGroupName, treeNode.name),
+    );
+    if (failed(properties)) {
+        vscode.window.showErrorMessage(properties.error);
+        return undefined;
+    }
+
+    const kubeconfig = await longRunning(l10n.t(`Retrieving kubeconfig for cluster {0}.`, treeNode.name), () =>
+        getKubeconfigYaml(
+            sessionProvider.result,
+            treeNode.subscriptionId,
+            treeNode.resourceGroupName,
+            properties.result,
+        ),
+    );
+
+    if (failed(kubeconfig)) {
+        vscode.window.showErrorMessage(kubeconfig.error);
+        return undefined;
+    }
+
+    return kubeconfig.result;
 }
 
 /**
@@ -551,7 +586,9 @@ export async function getClusterUpgradeProfile(
     }
 
     try {
-        const upgradeProfile = await containerClient.managedClusters.getUpgradeProfile(resourceGroup, clusterName);
+        const upgradeProfile = await containerClient.managedClusters.getUpgradeProfile(resourceGroup, clusterName, {
+            onResponse: (response) => normalizeUpgradeProfileResponse(response.parsedBody),
+        });
         return { succeeded: true, result: upgradeProfile };
     } catch (e) {
         return {
@@ -559,6 +596,21 @@ export async function getClusterUpgradeProfile(
             error: `Failed to retrieve upgrade profile for cluster ${clusterName}: ${getErrorMessage(e)}`,
         };
     }
+}
+
+export function normalizeUpgradeProfileResponse(body: unknown): void {
+    if (!isRecord(body) || !isRecord(body.properties)) {
+        return;
+    }
+
+    // The service can return null here, but the generated SDK deserializer assumes an array and throws.
+    if (body.properties.agentPoolProfiles === null || body.properties.agentPoolProfiles === undefined) {
+        body.properties.agentPoolProfiles = [];
+    }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export async function getWindowsNodePoolKubernetesVersions(
