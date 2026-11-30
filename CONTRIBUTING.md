@@ -27,6 +27,31 @@ for the full script reference and
 [Webview Development](https://azure.github.io/vscode-aks-tools/development/webview-development.html)
 for working on the UI.
 
+### Release builds
+
+Contributor builds and GitHub pull-request validation use public npm. They do not
+require a Microsoft account, feed credentials, or Azure login. Keep the root and
+`webview-ui` lockfiles publicly accessible and do not commit private npm settings.
+
+Maintainers configure the authenticated package registry and publishing identity
+in the release pipeline. Environment-specific setup and access instructions are
+maintained separately in the team's release runbook.
+
+Queue with `publish=false` (the default) to restore, build, package, and sign
+without publishing to Marketplace or creating a GitHub release. Only an authorized
+release run should set `publish=true`. Set `publishVersion` explicitly to match
+the packaged extension version; it controls the GitHub release tag/title and does
+not update `package.json`.
+
+Marketplace publishing uses managed identity authentication rather than a stored
+PAT. Signing and GitHub release permissions remain separate.
+
+Run the release restore regression tests without Azure credentials:
+
+```sh
+npm run test:scripts -- --grep "official npm restore"
+```
+
 ## Before you open a pull request
 
 ```sh
