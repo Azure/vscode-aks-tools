@@ -1,6 +1,21 @@
 import * as assert from "assert";
 import { CoreV1Api, RequestContext, V1NamespaceList } from "@kubernetes/client-node";
+import { isNamespacesListForbidden } from "../../../commands/aksContainerAssist/azureSelections";
 import { listAllNamespaces } from "../../../commands/utils/clusters";
+
+describe("Container Assist namespace fallback", () => {
+    it("recognizes only structured Kubernetes namespace-list 403 errors", () => {
+        assert.strictEqual(
+            isNamespacesListForbidden(
+                'Kubernetes API returned 403: User cannot list resource "namespaces" at the cluster scope',
+            ),
+            true,
+        );
+        assert.strictEqual(isNamespacesListForbidden("Azure credential request returned 403 Forbidden"), false);
+        assert.strictEqual(isNamespacesListForbidden("Failed to load cluster 'forbidden-cluster'"), false);
+        assert.strictEqual(isNamespacesListForbidden("Kubernetes API returned 401: Unauthorized"), false);
+    });
+});
 
 describe("Container Assist namespace listing", () => {
     it("follows Kubernetes list continuation tokens", async () => {

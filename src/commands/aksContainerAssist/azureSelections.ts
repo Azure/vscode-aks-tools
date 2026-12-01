@@ -302,8 +302,8 @@ export async function selectClusterNamespace(
     return { name: trimmed, isManaged };
 }
 
-function isNamespacesListForbidden(error: string): boolean {
-    return /\b403\b|Forbidden|cannot list resource "namespaces"|cannot list resource 'namespaces'/i.test(error);
+export function isNamespacesListForbidden(error: string): boolean {
+    return error.startsWith("Kubernetes API returned 403:");
 }
 
 export async function selectClusterAcr(

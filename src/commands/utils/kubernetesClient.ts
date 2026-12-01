@@ -1,6 +1,7 @@
 import { KubeConfig } from "@kubernetes/client-node";
 import type { ApiConstructor, ApiType } from "@kubernetes/client-node";
 import * as yaml from "js-yaml";
+import { getProxyForUrl } from "proxy-from-env";
 import { Errorable, failed, getErrorMessage } from "./errorable";
 
 const maximumKubeconfigBytes = 1024 * 1024;
@@ -28,6 +29,14 @@ export function createKubernetesClient<TClient extends ApiType>(
 
         const validation = validateKubeConfig(kubeConfig);
         if (failed(validation)) return validation;
+
+        const cluster = kubeConfig.getCurrentCluster();
+        const proxyUrl = cluster ? getProxyForUrl(cluster.server) : "";
+        if (cluster && proxyUrl) {
+            kubeConfig.clusters = kubeConfig.clusters.map((entry) =>
+                entry === cluster ? { ...entry, proxyUrl } : entry,
+            );
+        }
 
         return { succeeded: true, result: kubeConfig.makeApiClient(apiClientType) };
     } catch (error) {

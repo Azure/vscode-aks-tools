@@ -1,5 +1,6 @@
 import * as assert from "assert";
-import { CoreV1Api } from "@kubernetes/client-node";
+import { CoreV1Api, HttpMethod, RequestContext } from "@kubernetes/client-node";
+import type { Configuration } from "@kubernetes/client-node";
 import {
     createKubernetesClient,
     isTlsVerificationDisabled,
@@ -14,6 +15,54 @@ describe("Kubernetes client factory", () => {
         if (client.succeeded) {
             assert.strictEqual(typeof client.result.listNamespace, "function");
         }
+    });
+
+    it("uses HTTPS_PROXY while retaining cluster and client certificate settings", async () => {
+        await withProxyEnvironment({ HTTPS_PROXY: "http://proxy.example.test:8080", NO_PROXY: "" }, async () => {
+            const client = createKubernetesClient(
+                createKubeconfig({
+                    clusterConfig: [`      certificate-authority-data: ${Buffer.from("test-ca").toString("base64")}`],
+                    userConfig: [
+                        `      client-certificate-data: ${Buffer.from("test-cert").toString("base64")}`,
+                        `      client-key-data: ${Buffer.from("test-key").toString("base64")}`,
+                    ],
+                }),
+                InspectableApiClient,
+            );
+
+            assert.strictEqual(client.succeeded, true);
+            if (!client.succeeded) return;
+
+            const context = new RequestContext("https://kubernetes.example.test/api/v1/namespaces", HttpMethod.GET);
+            const authentication = client.result.configuration.authMethods.default;
+            assert.ok(authentication);
+            await authentication.applySecurityAuthentication(context);
+
+            const agent = context.getAgent() as InspectableAgent;
+            assert.strictEqual(agent.proxy?.href, "http://proxy.example.test:8080/");
+            assert.deepStrictEqual(agent.options?.ca, Buffer.from("test-ca"));
+            assert.deepStrictEqual(agent.options?.cert, Buffer.from("test-cert"));
+            assert.deepStrictEqual(agent.options?.key, Buffer.from("test-key"));
+        });
+    });
+
+    it("bypasses HTTPS_PROXY when the cluster matches NO_PROXY", async () => {
+        await withProxyEnvironment(
+            { HTTPS_PROXY: "http://proxy.example.test:8080", NO_PROXY: "kubernetes.example.test" },
+            async () => {
+                const client = createKubernetesClient(createKubeconfig(), InspectableApiClient);
+
+                assert.strictEqual(client.succeeded, true);
+                if (!client.succeeded) return;
+
+                const context = new RequestContext("https://kubernetes.example.test/api/v1/namespaces", HttpMethod.GET);
+                const authentication = client.result.configuration.authMethods.default;
+                assert.ok(authentication);
+                await authentication.applySecurityAuthentication(context);
+
+                assert.strictEqual((context.getAgent() as InspectableAgent).proxy, undefined);
+            },
+        );
     });
 
     it("rejects malformed kubeconfig YAML", () => {
@@ -107,6 +156,38 @@ describe("Kubernetes client factory", () => {
         }
     });
 });
+
+class InspectableApiClient {
+    constructor(readonly configuration: Configuration) {}
+}
+
+interface InspectableAgent {
+    proxy?: URL;
+    options?: {
+        ca?: Buffer;
+        cert?: Buffer;
+        key?: Buffer;
+    };
+}
+
+async function withProxyEnvironment(
+    environment: Partial<Record<"HTTPS_PROXY" | "NO_PROXY", string>>,
+    callback: () => Promise<void>,
+): Promise<void> {
+    const names = ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"] as const;
+    const previous = new Map(names.map((name) => [name, process.env[name]]));
+
+    try {
+        for (const name of names) delete process.env[name];
+        Object.assign(process.env, environment);
+        await callback();
+    } finally {
+        for (const [name, value] of previous) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+    }
+}
 
 describe("Kubernetes client kubeconfig authentication", () => {
     it("creates a minimal kubeconfig for the current context with the supplied token", () => {
