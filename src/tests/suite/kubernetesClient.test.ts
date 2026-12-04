@@ -65,6 +65,50 @@ describe("Kubernetes client factory", () => {
         );
     });
 
+    it("bypasses HTTPS_PROXY for kubectl-style NO_PROXY domain suffixes", async () => {
+        await withProxyEnvironment(
+            { HTTPS_PROXY: "http://proxy.example.test:8080", NO_PROXY: "azmk8s.io" },
+            async () => {
+                const client = createKubernetesClient(
+                    createKubeconfig({ server: "https://cluster.azmk8s.io" }),
+                    InspectableApiClient,
+                );
+
+                assert.strictEqual(client.succeeded, true);
+                if (!client.succeeded) return;
+
+                const context = new RequestContext("https://cluster.azmk8s.io/api/v1/namespaces", HttpMethod.GET);
+                const authentication = client.result.configuration.authMethods.default;
+                assert.ok(authentication);
+                await authentication.applySecurityAuthentication(context);
+
+                assert.strictEqual((context.getAgent() as InspectableAgent).proxy, undefined);
+            },
+        );
+    });
+
+    it("bypasses HTTPS_PROXY for kubectl-style NO_PROXY CIDRs", async () => {
+        await withProxyEnvironment(
+            { HTTPS_PROXY: "http://proxy.example.test:8080", NO_PROXY: "10.0.0.0/8" },
+            async () => {
+                const client = createKubernetesClient(
+                    createKubeconfig({ server: "https://10.1.2.3" }),
+                    InspectableApiClient,
+                );
+
+                assert.strictEqual(client.succeeded, true);
+                if (!client.succeeded) return;
+
+                const context = new RequestContext("https://10.1.2.3/api/v1/namespaces", HttpMethod.GET);
+                const authentication = client.result.configuration.authMethods.default;
+                assert.ok(authentication);
+                await authentication.applySecurityAuthentication(context);
+
+                assert.strictEqual((context.getAgent() as InspectableAgent).proxy, undefined);
+            },
+        );
+    });
+
     it("rejects malformed kubeconfig YAML", () => {
         const client = createKubernetesClient("users: [", CoreV1Api);
 

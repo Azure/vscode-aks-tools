@@ -1,6 +1,7 @@
 import { KubeConfig } from "@kubernetes/client-node";
 import type { ApiConstructor, ApiType } from "@kubernetes/client-node";
 import * as yaml from "js-yaml";
+import { BlockList, isIP } from "net";
 import { getProxyForUrl } from "proxy-from-env";
 import { Errorable, failed, getErrorMessage } from "./errorable";
 
@@ -31,7 +32,7 @@ export function createKubernetesClient<TClient extends ApiType>(
         if (failed(validation)) return validation;
 
         const cluster = kubeConfig.getCurrentCluster();
-        const proxyUrl = cluster ? getProxyForUrl(cluster.server) : "";
+        const proxyUrl = cluster ? getKubernetesProxyForUrl(cluster.server) : "";
         if (cluster && proxyUrl) {
             kubeConfig.clusters = kubeConfig.clusters.map((entry) =>
                 entry === cluster ? { ...entry, proxyUrl } : entry,
@@ -45,6 +46,66 @@ export function createKubernetesClient<TClient extends ApiType>(
             error: `Failed to create Kubernetes API client: ${getErrorMessage(error)}`,
         };
     }
+}
+
+function getKubernetesProxyForUrl(serverUrl: string): string {
+    const noProxy = process.env.no_proxy || process.env.NO_PROXY;
+    if (noProxy && matchesKubernetesNoProxy(serverUrl, noProxy)) return "";
+    return getProxyForUrl(serverUrl);
+}
+
+function matchesKubernetesNoProxy(serverUrl: string, noProxy: string): boolean {
+    const url = new URL(serverUrl);
+    const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const port = url.port || (url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "");
+
+    return noProxy.split(/[,\s]+/).some((entry) => {
+        const rule = entry.trim().toLowerCase();
+        if (!rule) return false;
+        if (rule === "*") return true;
+
+        const cidrSeparator = rule.lastIndexOf("/");
+        if (cidrSeparator > 0) {
+            return matchesCidr(hostname, rule.slice(0, cidrSeparator), rule.slice(cidrSeparator + 1));
+        }
+
+        const { host: ruleHost, port: rulePort } = splitNoProxyHostAndPort(rule);
+        if (rulePort && rulePort !== port) return false;
+        if (!ruleHost || ruleHost.startsWith(".") || ruleHost.startsWith("*")) return false;
+
+        return hostname === ruleHost || hostname.endsWith(`.${ruleHost}`);
+    });
+}
+
+function matchesCidr(hostname: string, network: string, prefixText: string): boolean {
+    const version = isIP(network);
+    if (version === 0 || isIP(hostname) !== version || !/^\d+$/.test(prefixText)) return false;
+
+    const prefix = Number(prefixText);
+    if (prefix > (version === 4 ? 32 : 128)) return false;
+
+    try {
+        const family = version === 4 ? "ipv4" : "ipv6";
+        const blockList = new BlockList();
+        blockList.addSubnet(network, prefix, family);
+        return blockList.check(hostname, family);
+    } catch {
+        return false;
+    }
+}
+
+function splitNoProxyHostAndPort(rule: string): { host: string; port?: string } {
+    if (rule.startsWith("[")) {
+        const closingBracket = rule.indexOf("]");
+        if (closingBracket > 0) {
+            const host = rule.slice(1, closingBracket);
+            const port = rule.slice(closingBracket + 1).match(/^:(\d+)$/)?.[1];
+            return { host, port };
+        }
+    }
+
+    const portMatch = rule.match(/^([^:]+):(\d+)$/);
+    return portMatch ? { host: portMatch[1], port: portMatch[2] } : { host: rule };
 }
 
 export function replaceKubeconfigUserAuthWithToken(kubeconfigYaml: string, token: string): Errorable<string> {

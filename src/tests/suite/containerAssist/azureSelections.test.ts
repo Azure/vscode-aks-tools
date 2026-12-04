@@ -84,6 +84,44 @@ describe("Container Assist namespace listing", () => {
         });
     });
 
+    it("extracts Kubernetes messages from JSON string error bodies", async () => {
+        const client: Pick<CoreV1Api, "listNamespace"> = {
+            listNamespace: async () => {
+                throw {
+                    code: 403,
+                    body: JSON.stringify({ message: 'User cannot list resource "namespaces" at the cluster scope' }),
+                    message: "HTTP-Code: 403 with response headers",
+                };
+            },
+        };
+
+        const result = await listAllNamespaces(client);
+
+        assert.deepStrictEqual(result, {
+            succeeded: false,
+            error: 'Kubernetes API returned 403: User cannot list resource "namespaces" at the cluster scope',
+        });
+    });
+
+    it("preserves non-JSON Kubernetes error bodies", async () => {
+        const client: Pick<CoreV1Api, "listNamespace"> = {
+            listNamespace: async () => {
+                throw {
+                    code: 502,
+                    body: "upstream proxy unavailable",
+                    message: "HTTP-Code: 502 with response headers",
+                };
+            },
+        };
+
+        const result = await listAllNamespaces(client);
+
+        assert.deepStrictEqual(result, {
+            succeeded: false,
+            error: "Kubernetes API returned 502: upstream proxy unavailable",
+        });
+    });
+
     it("rejects repeated continuation tokens", async () => {
         const client: Pick<CoreV1Api, "listNamespace"> = {
             listNamespace: async () => ({ items: [], metadata: { _continue: "repeat" } }),

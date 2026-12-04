@@ -868,10 +868,24 @@ function getKubernetesApiErrorMessage(error: unknown): string {
     if (typeof error !== "object" || error === null) return getErrorMessage(error);
 
     const code = "code" in error && typeof error.code === "number" ? error.code : undefined;
-    const body = "body" in error && typeof error.body === "object" && error.body !== null ? error.body : undefined;
-    const bodyMessage = body && "message" in body && typeof body.message === "string" ? body.message : undefined;
+    const body = "body" in error ? error.body : undefined;
+    const bodyMessage = getKubernetesApiBodyMessage(body);
     const message = bodyMessage ?? getErrorMessage(error);
     return code === undefined ? message : `Kubernetes API returned ${code}: ${message}`;
+}
+
+function getKubernetesApiBodyMessage(body: unknown): string | undefined {
+    if (isRecord(body) && typeof body.message === "string") return body.message;
+    if (typeof body !== "string" || body.length === 0) return undefined;
+
+    try {
+        const parsedBody: unknown = JSON.parse(body);
+        if (isRecord(parsedBody) && typeof parsedBody.message === "string") return parsedBody.message;
+    } catch {
+        // Preserve non-JSON API responses as useful error text.
+    }
+
+    return body;
 }
 
 function isSystemNamespace(name: string): boolean {
