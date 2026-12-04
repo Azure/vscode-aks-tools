@@ -49,9 +49,13 @@ export function createKubernetesClient<TClient extends ApiType>(
 }
 
 function getKubernetesProxyForUrl(serverUrl: string): string {
-    const noProxy = process.env.no_proxy || process.env.NO_PROXY;
-    if (noProxy && matchesKubernetesNoProxy(serverUrl, noProxy)) return "";
-    return getProxyForUrl(serverUrl);
+    const noProxy = getProxyEnvironmentValue("no_proxy");
+    if (!noProxy) return getProxyForUrl(serverUrl);
+    if (matchesKubernetesNoProxy(serverUrl, noProxy)) return "";
+
+    const protocol = new URL(serverUrl).protocol.slice(0, -1);
+    const proxy = getProxyEnvironmentValue(`${protocol}_proxy`) || getProxyEnvironmentValue("all_proxy");
+    return proxy && !proxy.includes("://") ? `${protocol}://${proxy}` : proxy;
 }
 
 function matchesKubernetesNoProxy(serverUrl: string, noProxy: string): boolean {
@@ -69,17 +73,35 @@ function matchesKubernetesNoProxy(serverUrl: string, noProxy: string): boolean {
             return matchesCidr(hostname, rule.slice(0, cidrSeparator), rule.slice(cidrSeparator + 1));
         }
 
-        const { host: ruleHost, port: rulePort } = splitNoProxyHostAndPort(rule);
+        const parsedRule = splitNoProxyHostAndPort(rule);
+        if (!parsedRule) return false;
+        const { host: ruleHost, port: rulePort } = parsedRule;
         if (rulePort && rulePort !== port) return false;
-        if (!ruleHost || ruleHost.startsWith(".") || ruleHost.startsWith("*")) return false;
+        if (!ruleHost) return false;
+        if (isIP(hostname) !== 0) return hostname === ruleHost;
+        if (ruleHost.startsWith("*.")) return hostname.endsWith(ruleHost.slice(1));
+        if (ruleHost.startsWith(".")) return hostname.endsWith(ruleHost);
+        if (ruleHost.startsWith("*")) return false;
 
         return hostname === ruleHost || hostname.endsWith(`.${ruleHost}`);
     });
 }
 
+function getProxyEnvironmentValue(name: string): string {
+    return process.env[name.toLowerCase()] || process.env[name.toUpperCase()] || "";
+}
+
 function matchesCidr(hostname: string, network: string, prefixText: string): boolean {
     const version = isIP(network);
-    if (version === 0 || isIP(hostname) !== version || !/^\d+$/.test(prefixText)) return false;
+    const hostnameVersion = isIP(hostname);
+    if (
+        version === 0 ||
+        hostnameVersion === 0 ||
+        (hostnameVersion !== version && !(version === 4 && hostnameVersion === 6)) ||
+        !/^\d+$/.test(prefixText)
+    ) {
+        return false;
+    }
 
     const prefix = Number(prefixText);
     if (prefix > (version === 4 ? 32 : 128)) return false;
@@ -88,20 +110,23 @@ function matchesCidr(hostname: string, network: string, prefixText: string): boo
         const family = version === 4 ? "ipv4" : "ipv6";
         const blockList = new BlockList();
         blockList.addSubnet(network, prefix, family);
-        return blockList.check(hostname, family);
+        return blockList.check(hostname, hostnameVersion === 6 ? "ipv6" : family);
     } catch {
         return false;
     }
 }
 
-function splitNoProxyHostAndPort(rule: string): { host: string; port?: string } {
+function splitNoProxyHostAndPort(rule: string): { host: string; port?: string } | undefined {
     if (rule.startsWith("[")) {
         const closingBracket = rule.indexOf("]");
-        if (closingBracket > 0) {
-            const host = rule.slice(1, closingBracket);
-            const port = rule.slice(closingBracket + 1).match(/^:(\d+)$/)?.[1];
-            return { host, port };
-        }
+        if (closingBracket < 0) return undefined;
+
+        const host = rule.slice(1, closingBracket);
+        const suffix = rule.slice(closingBracket + 1);
+        if (!suffix) return { host };
+
+        const port = suffix.match(/^:(\d+)$/)?.[1];
+        return port ? { host, port } : undefined;
     }
 
     const portMatch = rule.match(/^([^:]+):(\d+)$/);

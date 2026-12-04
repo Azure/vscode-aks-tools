@@ -109,6 +109,51 @@ describe("Kubernetes client factory", () => {
         );
     });
 
+    it("does not suffix-match IP or malformed NO_PROXY rules", async () => {
+        for (const noProxy of ["1", "[2001:db8::1]:oops", "[2001:db8::1]junk"]) {
+            await withProxyEnvironment(
+                { HTTPS_PROXY: "http://proxy.example.test:8080", NO_PROXY: noProxy },
+                async () => {
+                    const server = noProxy === "1" ? "https://10.0.0.1" : "https://[2001:db8::1]";
+                    const client = createKubernetesClient(createKubeconfig({ server }), InspectableApiClient);
+
+                    assert.strictEqual(client.succeeded, true);
+                    if (!client.succeeded) return;
+
+                    const context = new RequestContext(`${server}/api/v1/namespaces`, HttpMethod.GET);
+                    const authentication = client.result.configuration.authMethods.default;
+                    assert.ok(authentication);
+                    await authentication.applySecurityAuthentication(context);
+
+                    assert.strictEqual(
+                        (context.getAgent() as InspectableAgent).proxy?.href,
+                        "http://proxy.example.test:8080/",
+                    );
+                },
+            );
+        }
+    });
+
+    it("applies IPv4 CIDRs to IPv4-mapped IPv6 cluster endpoints", async () => {
+        await withProxyEnvironment(
+            { HTTPS_PROXY: "http://proxy.example.test:8080", NO_PROXY: "10.0.0.0/8" },
+            async () => {
+                const server = "https://[::ffff:10.1.2.3]";
+                const client = createKubernetesClient(createKubeconfig({ server }), InspectableApiClient);
+
+                assert.strictEqual(client.succeeded, true);
+                if (!client.succeeded) return;
+
+                const context = new RequestContext(`${server}/api/v1/namespaces`, HttpMethod.GET);
+                const authentication = client.result.configuration.authMethods.default;
+                assert.ok(authentication);
+                await authentication.applySecurityAuthentication(context);
+
+                assert.strictEqual((context.getAgent() as InspectableAgent).proxy, undefined);
+            },
+        );
+    });
+
     it("rejects malformed kubeconfig YAML", () => {
         const client = createKubernetesClient("users: [", CoreV1Api);
 
