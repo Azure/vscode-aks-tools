@@ -61,6 +61,7 @@ function getKubernetesProxyForUrl(serverUrl: string): string {
 function matchesKubernetesNoProxy(serverUrl: string, noProxy: string): boolean {
     const url = new URL(serverUrl);
     const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const normalizedIp = normalizeIpAddress(hostname);
     const port = url.port || (url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "");
 
     return noProxy.split(/[,\s]+/).some((entry) => {
@@ -78,13 +79,32 @@ function matchesKubernetesNoProxy(serverUrl: string, noProxy: string): boolean {
         const { host: ruleHost, port: rulePort } = parsedRule;
         if (rulePort && rulePort !== port) return false;
         if (!ruleHost) return false;
-        if (isIP(hostname) !== 0) return hostname === ruleHost;
+        if (normalizedIp) return normalizedIp === normalizeIpAddress(ruleHost);
         if (ruleHost.startsWith("*.")) return hostname.endsWith(ruleHost.slice(1));
         if (ruleHost.startsWith(".")) return hostname.endsWith(ruleHost);
         if (ruleHost.startsWith("*")) return false;
 
         return hostname === ruleHost || hostname.endsWith(`.${ruleHost}`);
     });
+}
+
+function normalizeIpAddress(address: string): string | undefined {
+    const version = isIP(address);
+    if (version === 0) return undefined;
+    if (version === 4) return address;
+
+    try {
+        const url = new URL(`https://[${address}]`);
+        const normalized = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        const mappedIpv4 = normalized.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+        if (!mappedIpv4) return normalized;
+
+        const high = Number.parseInt(mappedIpv4[1], 16);
+        const low = Number.parseInt(mappedIpv4[2], 16);
+        return [high >> 8, high & 0xff, low >> 8, low & 0xff].join(".");
+    } catch {
+        return undefined;
+    }
 }
 
 function getProxyEnvironmentValue(name: string): string {
