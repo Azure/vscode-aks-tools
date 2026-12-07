@@ -5,9 +5,14 @@ import { moveFile } from "move-file";
 import { Errorable, failed } from "../errorable";
 import path from "path";
 import { pipeline } from "stream/promises";
-import * as tar from "tar";
+import * as tar from "tar-v8";
 import * as yauzl from "yauzl";
 import { longRunning } from "../host";
+
+const maximumTarEntries = 10_000;
+const maximumTarContentBytes = 512 * 1024 * 1024;
+const maximumBinaryBytes = 512 * 1024 * 1024;
+const maximumArchiveBytes = 128 * 1024 * 1024;
 
 function getToolBaseInstallFolder(toolName: string): string {
     return path.join(os.homedir(), `.vs-kubernetes/tools/${toolName}`);
@@ -118,30 +123,47 @@ function extractFileFromZip(archivePath: string, entryPath: string, destPath: st
  * Extracts a single known entry from a gzipped tarball. Same guarantee as
  * `extractFileFromZip`: one entry, written only to `destPath`.
  */
-async function extractFileFromTarball(archivePath: string, entryPath: string, destPath: string): Promise<void> {
+export async function extractFileFromTarball(archivePath: string, entryPath: string, destPath: string): Promise<void> {
     const wantedEntry = toArchiveEntryPath(entryPath);
-    let writeCompleted: Promise<void> | undefined;
+    let extracted = false;
+    let entryCount = 0;
+    let totalContentBytes = 0;
+    const archiveSize = fs.statSync(archivePath).size;
+    if (archiveSize > maximumArchiveBytes) {
+        throw new Error("Archive exceeds the compressed size limit.");
+    }
 
     await tar.list({
         file: archivePath,
-        onReadEntry: (entry) => {
-            // First match wins. A tar is append-only, so the same path may legally
-            // appear more than once; attaching twice would start two concurrent
-            // writes to `destPath` and interleave them. Entries we don't attach to
-            // are drained by tar, so parsing continues either way.
-            if (writeCompleted || toArchiveEntryPath(entry.path) !== wantedEntry) {
+        maxDecompressionRatio: Math.max(1, Math.min(100, Math.floor(maximumTarContentBytes / archiveSize))),
+        strict: true,
+        filter: (_entryPath, entry) => {
+            entryCount += 1;
+            totalContentBytes += entry.size;
+            if (entryCount > maximumTarEntries || totalContentBytes > maximumTarContentBytes) {
+                throw new Error("Archive exceeds the extraction safety limits.");
+            }
+            return true;
+        },
+        onEntry: async (entry) => {
+            if (extracted || toArchiveEntryPath(entry.path) !== wantedEntry) {
                 return;
             }
+            if (!new Set(["File", "OldFile", "ContiguousFile"]).has(entry.type)) {
+                throw new Error(`Archive entry ${wantedEntry} is not a regular file.`);
+            }
+            if (entry.size > maximumBinaryBytes) {
+                throw new Error(`Archive entry ${wantedEntry} exceeds the binary size limit.`);
+            }
 
-            writeCompleted = pipeline(entry, fs.createWriteStream(destPath));
+            extracted = true;
+            await pipeline(entry.body, fs.createWriteStream(destPath));
         },
     });
 
-    if (!writeCompleted) {
+    if (!extracted) {
         throw new Error(`Archive does not contain an entry named ${wantedEntry}.`);
     }
-
-    await writeCompleted;
 }
 
 async function extractBinaryFromArchive(archivePath: string, entryPath: string, destPath: string): Promise<void> {
