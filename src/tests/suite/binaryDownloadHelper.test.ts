@@ -76,6 +76,44 @@ describe("binary download archive extraction", () => {
         }
     });
 
+    it("rejects gzip truncation after a complete tar payload", async () => {
+        const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-gzip-truncated-"));
+        const archivePath = path.join(tempDirectory, "tool.tar.gz");
+        const destinationPath = path.join(tempDirectory, "extracted-tool");
+
+        try {
+            await create({ file: archivePath, gzip: true }, [new WriteEntry({ path: "bin/tool" }, "tool contents")]);
+            const archiveBytes = await fs.readFile(archivePath);
+            await fs.writeFile(archivePath, archiveBytes.subarray(0, -4));
+
+            await assert.rejects(extractFileFromTarball(archivePath, "bin/tool", destinationPath));
+            await assert.rejects(fs.access(destinationPath));
+        } finally {
+            await fs.rm(tempDirectory, { recursive: true, force: true });
+        }
+    });
+
+    it("rejects a hidden gzip member after zero padding", async () => {
+        const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-gzip-suffix-"));
+        const archivePath = path.join(tempDirectory, "tool.tar.gz");
+        const destinationPath = path.join(tempDirectory, "extracted-tool");
+
+        try {
+            await create({ file: archivePath, gzip: true }, [new WriteEntry({ path: "bin/tool" }, "tool contents")]);
+            const archiveBytes = await fs.readFile(archivePath);
+            const hiddenMember = gzipSync(Buffer.from("hidden suffix"));
+            await fs.writeFile(archivePath, Buffer.concat([archiveBytes, Buffer.from([0]), hiddenMember]));
+
+            await assert.rejects(
+                extractFileFromTarball(archivePath, "bin/tool", destinationPath),
+                /data after the gzip stream/,
+            );
+            await assert.rejects(fs.access(destinationPath));
+        } finally {
+            await fs.rm(tempDirectory, { recursive: true, force: true });
+        }
+    });
+
     it("rejects an archive with an excessive decompression ratio", async () => {
         const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-tar-ratio-"));
         const archivePath = path.join(tempDirectory, "tool.tar.gz");

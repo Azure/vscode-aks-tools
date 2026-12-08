@@ -4,9 +4,11 @@ import * as fs from "fs";
 import { moveFile } from "move-file";
 import { Errorable, failed } from "../errorable";
 import path from "path";
+import { Readable, Writable } from "stream";
 import { pipeline } from "stream/promises";
 import * as tar from "tar-v8";
 import * as yauzl from "yauzl";
+import { createGunzip } from "zlib";
 import { longRunning } from "../host";
 
 const maximumTarEntries = 10_000;
@@ -119,6 +121,58 @@ function extractFileFromZip(archivePath: string, entryPath: string, destPath: st
     });
 }
 
+async function validateGzipArchive(archive: Buffer): Promise<void> {
+    let decompressedBytes = 0;
+    const gunzip = createGunzip();
+
+    await pipeline(
+        Readable.from([archive]),
+        gunzip,
+        new Writable({
+            write(chunk, _encoding, callback) {
+                decompressedBytes += chunk.byteLength;
+                callback(
+                    decompressedBytes > maximumTarContentBytes
+                        ? new Error("Archive exceeds the decompressed size limit.")
+                        : undefined,
+                );
+            },
+        }),
+    );
+
+    if (gunzip.bytesWritten !== archive.byteLength) {
+        throw new Error("Archive contains data after the gzip stream.");
+    }
+}
+
+async function readArchiveSnapshot(archivePath: string): Promise<Buffer> {
+    const archiveFile = await fs.promises.open(archivePath, "r");
+
+    try {
+        const initialSize = (await archiveFile.stat()).size;
+        if (initialSize > maximumArchiveBytes) {
+            throw new Error("Archive exceeds the compressed size limit.");
+        }
+
+        const archive = Buffer.allocUnsafe(initialSize);
+        let offset = 0;
+        while (offset < archive.byteLength) {
+            const { bytesRead } = await archiveFile.read(archive, offset, archive.byteLength - offset, offset);
+            if (bytesRead === 0) {
+                throw new Error("Archive changed while it was being read.");
+            }
+            offset += bytesRead;
+        }
+
+        if ((await archiveFile.stat()).size !== initialSize) {
+            throw new Error("Archive changed while it was being read.");
+        }
+        return archive;
+    } finally {
+        await archiveFile.close();
+    }
+}
+
 /**
  * Extracts a single known entry from a gzipped tarball. Same guarantee as
  * `extractFileFromZip`: one entry, written only to `destPath`.
@@ -128,14 +182,16 @@ export async function extractFileFromTarball(archivePath: string, entryPath: str
     let extracted = false;
     let entryCount = 0;
     let totalContentBytes = 0;
-    const archiveSize = fs.statSync(archivePath).size;
-    if (archiveSize > maximumArchiveBytes) {
-        throw new Error("Archive exceeds the compressed size limit.");
-    }
+    const archive = await readArchiveSnapshot(archivePath);
+
+    // tar stops at its end marker, which can occur before gzip validates its
+    // trailer. Drain the bounded gzip stream through EOF before writing anything.
+    await validateGzipArchive(archive);
 
     await tar.list({
+        input: archive,
         file: archivePath,
-        maxDecompressionRatio: Math.max(1, Math.min(100, Math.floor(maximumTarContentBytes / archiveSize))),
+        maxDecompressionRatio: Math.max(1, Math.min(100, Math.floor(maximumTarContentBytes / archive.byteLength))),
         strict: true,
         filter: (_entryPath, entry) => {
             entryCount += 1;
