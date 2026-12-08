@@ -121,8 +121,13 @@ function extractFileFromZip(archivePath: string, entryPath: string, destPath: st
     });
 }
 
-async function validateGzipArchive(archive: Buffer): Promise<void> {
+function getMaximumDecompressionRatio(archiveSize: number): number {
+    return Math.max(1, Math.min(100, Math.floor(maximumTarContentBytes / archiveSize)));
+}
+
+async function validateGzipArchive(archive: Buffer, maximumDecompressionRatio: number): Promise<void> {
     let decompressedBytes = 0;
+    const maximumDecompressedBytes = Math.min(maximumTarContentBytes, archive.byteLength * maximumDecompressionRatio);
     const gunzip = createGunzip();
 
     await pipeline(
@@ -132,8 +137,8 @@ async function validateGzipArchive(archive: Buffer): Promise<void> {
             write(chunk, _encoding, callback) {
                 decompressedBytes += chunk.byteLength;
                 callback(
-                    decompressedBytes > maximumTarContentBytes
-                        ? new Error("Archive exceeds the decompressed size limit.")
+                    decompressedBytes > maximumDecompressedBytes
+                        ? new Error("Archive exceeds the decompression ratio or size limit.")
                         : undefined,
                 );
             },
@@ -142,6 +147,9 @@ async function validateGzipArchive(archive: Buffer): Promise<void> {
 
     if (gunzip.bytesWritten !== archive.byteLength) {
         throw new Error("Archive contains data after the gzip stream.");
+    }
+    if (decompressedBytes % 512 !== 0) {
+        throw new Error("Archive ends with a partial tar block.");
     }
 }
 
@@ -183,15 +191,16 @@ export async function extractFileFromTarball(archivePath: string, entryPath: str
     let entryCount = 0;
     let totalContentBytes = 0;
     const archive = await readArchiveSnapshot(archivePath);
+    const maximumDecompressionRatio = getMaximumDecompressionRatio(archive.byteLength);
 
     // tar stops at its end marker, which can occur before gzip validates its
     // trailer. Drain the bounded gzip stream through EOF before writing anything.
-    await validateGzipArchive(archive);
+    await validateGzipArchive(archive, maximumDecompressionRatio);
 
     await tar.list({
         input: archive,
         file: archivePath,
-        maxDecompressionRatio: Math.max(1, Math.min(100, Math.floor(maximumTarContentBytes / archive.byteLength))),
+        maxDecompressionRatio: maximumDecompressionRatio,
         strict: true,
         filter: (_entryPath, entry) => {
             entryCount += 1;

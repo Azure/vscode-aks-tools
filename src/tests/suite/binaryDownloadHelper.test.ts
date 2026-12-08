@@ -76,6 +76,30 @@ describe("binary download archive extraction", () => {
         }
     });
 
+    it("rejects a partial header after a complete selected entry", async () => {
+        const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-tar-partial-header-"));
+        const tarPath = path.join(tempDirectory, "tool.tar");
+        const archivePath = path.join(tempDirectory, "tool.tar.gz");
+        const destinationPath = path.join(tempDirectory, "extracted-tool");
+
+        try {
+            await create({ file: tarPath }, [
+                new WriteEntry({ path: "bin/tool" }, "tool contents"),
+                new WriteEntry({ path: "later-entry" }, "later contents"),
+            ]);
+            const tarBytes = await fs.readFile(tarPath);
+            const secondHeaderOffset = tarBytes.indexOf(Buffer.from("later-entry"));
+            assert.ok(secondHeaderOffset > 0);
+            assert.strictEqual(secondHeaderOffset % 512, 0);
+            await fs.writeFile(archivePath, gzipSync(tarBytes.subarray(0, secondHeaderOffset + 100)));
+
+            await assert.rejects(extractFileFromTarball(archivePath, "bin/tool", destinationPath), /partial tar block/);
+            await assert.rejects(fs.access(destinationPath));
+        } finally {
+            await fs.rm(tempDirectory, { recursive: true, force: true });
+        }
+    });
+
     it("rejects gzip truncation after a complete tar payload", async () => {
         const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-gzip-truncated-"));
         const archivePath = path.join(tempDirectory, "tool.tar.gz");
@@ -121,11 +145,15 @@ describe("binary download archive extraction", () => {
 
         try {
             await create({ file: archivePath, gzip: true }, [
-                new WriteEntry({ path: "unrelated" }, Buffer.alloc(2 * 1024 * 1024)),
                 new WriteEntry({ path: "bin/tool" }, "tool contents"),
+                new WriteEntry({ path: "unrelated" }, Buffer.alloc(2 * 1024 * 1024)),
             ]);
 
-            await assert.rejects(extractFileFromTarball(archivePath, "bin/tool", destinationPath));
+            await assert.rejects(
+                extractFileFromTarball(archivePath, "bin/tool", destinationPath),
+                /decompression ratio or size limit/,
+            );
+            await assert.rejects(fs.access(destinationPath));
         } finally {
             await fs.rm(tempDirectory, { recursive: true, force: true });
         }
