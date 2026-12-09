@@ -69,7 +69,7 @@ Run these before pushing. Each has a corresponding CI job.
 
 **Prettier Check** is the one exception to "each has a CI job that will fail the PR". It only triggers when a pull request touches a `.ts` or `.tsx` file, but the job itself checks `.json`, `.css` and `.md` as well. A documentation-only pull request is therefore never format-checked, so run `prettier-format` regardless of what you changed.
 
-Pull requests are also limited to **1200 changed lines** by the **PR Size Checker** workflow. Include `[skip pr-size]` in the most recent commit message only when a larger change is genuinely unavoidable — the workflow reads that commit, not the whole branch.
+Pull requests are also limited to **1200 changed lines** by the **PR Size Checker** workflow, excluding `package-lock.json` files. Split larger changes into focused pull requests.
 
 ## Documentation
 

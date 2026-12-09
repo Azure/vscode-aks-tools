@@ -1112,6 +1112,7 @@
         "docs:reference": "node scripts/generate-docs-reference.js",
         "docs:reference:check": "node scripts/generate-docs-reference.js --check",
         "test:scripts": "mocha 'scripts/**/*.test.js'",
+        "test:dependabot-policy": "mocha scripts/dependabot-automerge-policy.test.js",
         "dev:webview": "cd webview-ui && npm run dev",
         "build:webview": "cd webview-ui && npm run build",
         "vscode:prepublish": "npm run webpack",

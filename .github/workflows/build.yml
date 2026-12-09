@@ -51,6 +51,12 @@ jobs:
         npm run install:all
     - name: Lint
       run: npm run lint:all
+    - name: Script tests
+      if: matrix.os == 'ubuntu-latest'
+      run: npm run test:scripts
+    - name: Validate GitHub Actions workflows
+      if: matrix.os == 'ubuntu-latest'
+      uses: raven-actions/actionlint@e01d1ea33dd6a5ed517d95b4c0c357560ac6f518 # v2.1.1
     - name: Smoke test (Linux)
       run: xvfb-run -a npm run test
       if: runner.os == 'Linux'
@@ -62,7 +68,7 @@ jobs:
       run: |
         npm run package
         mkdir vsix
-        mv *.vsix vsix
+        mv ./*.vsix vsix
     - name: Archive Extension
       if: matrix.os == 'ubuntu-latest'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

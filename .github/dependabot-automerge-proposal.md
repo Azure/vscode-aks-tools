@@ -1,6 +1,6 @@
 # Proposal: Native GitHub auto-merge for low-risk Dependabot updates
 
-**Status:** Discussion only
+**Status:** Experimental implementation, report-only by default
 
 **Scope:** Repository maintenance
 
@@ -10,7 +10,7 @@
 
 Should this repository use GitHub's native auto-merge capability to merge a narrowly defined set of Dependabot pull requests after all repository protections are satisfied?
 
-This document proposes the policy and rollout. It deliberately does not add an active workflow or change repository settings. A separate implementation pull request would be required after maintainers agree on the policy and configure the prerequisite branch protections.
+This pull request includes the policy plus an experimental implementation for review. The workflow is report-only by default: merging it does not enable native auto-merge or change repository settings. Activation still requires administrators to configure every prerequisite and change the CODEOWNED `.github/dependabot-automerge-policy.json` mode from `report` to `patch` or `minor` through a reviewed pull request.
 
 ## Summary
 
@@ -23,7 +23,7 @@ The proposed first version would:
 - preserve the existing human approval requirement;
 - let GitHub record an auto-merge request, or complete the squash merge if all required gates are already satisfied, without bypassing repository protections;
 - never enable auto-merge for major, unknown, prerelease, sensitive, or workflow dependency updates; and
-- run in report-only mode before it is allowed to enable auto-merge.
+- run in report-only mode unless administrators deliberately opt in after enforcing every prerequisite.
 
 "Auto-merge" does not mean bypassing review or CI. It means that, after a maintainer approves an eligible pull request, GitHub completes the merge when every required gate is green. This removes merge babysitting without removing human oversight.
 
@@ -171,6 +171,26 @@ Strict status checks do not refresh Dependabot branches. After one dependency pu
 
 ## Native GitHub design
 
+### Included implementation
+
+The experiment includes:
+
+- `.github/workflows/dependabot-automerge-policy.yml`, which implements the disarm, classify, and apply jobs;
+- `scripts/dependabot-automerge-policy.js`, a dependency-free fail-closed classifier and GitHub API client;
+- `scripts/dependabot-automerge-policy.test.js`, which tests patch/minor classification and rejection paths;
+- `.github/dependabot-automerge-policy.json`, a CODEOWNED activation switch that is `report` by default;
+- `.github/CODEOWNERS`, which requires the repository maintainer team to review policy, workflow, and dependency-manifest changes;
+- a hardened Dependency Review configuration covering runtime, development, and unknown scopes; and
+- a unique `pr-size` check context so branch protection can require it unambiguously.
+
+In `report` mode, only read-only classification runs for pull request events. `patch` allows eligible patch updates, while `minor` permits both eligible patch and minor updates. `off` is the explicit shutdown mode: scheduled or manually dispatched sweeps cancel active policy runs and remove policy-managed requests, but never enable one.
+
+The apply job repeats the full classification using its fresh job token and verifies the effective pull request gates visible to that token before requesting native auto-merge. It fails closed unless native auto-merge and squash merge are enabled, every expected check is configured as required and bound to its expected GitHub App, no required check has failed, review state is either still pending or contains a human approval of the exact current head, a native merge requirement is still pending, and no merge queue applies. GitHub then waits for pending required checks and human approval. An already-clean PR remains manual rather than being directly merged. Administrators must separately audit bypass actors, signed-commit rules, conversation resolution, force-push/deletion protections, and the prohibition on Actions approvals before activating write mode because the ephemeral workflow token cannot reliably inspect every administrative setting.
+
+Each job checks out `main` and confirms that checkout still equals the live default-branch SHA before executing policy code. This prevents rerunning an older workflow run after the policy has been tightened. A final reconciliation job verifies that the policy-managed request matches the expected state and removes an unexpected managed request before failing.
+
+Native auto-merge requests created with `GITHUB_TOKEN` may not emit the normal `push`-triggered workflow runs after merging. The current proposal treats required pull-request checks as the merge gate and does not rely on post-merge `push` runs for release or deployment. If that assumption changes, activation must use a separately reviewed GitHub App design or an explicit main-branch reconciliation mechanism.
+
 The implementation should use three jobs with separate permissions in one default-branch workflow triggered by `pull_request_target` activity for `main`: disarm, classify, then apply. Organization administrators must first confirm that the active GitHub Actions event policy permits this event for the repository. Dependabot itself bypassing some Actions policies does not prove that a repository workflow triggered by a Dependabot pull request is allowed.
 
 If the organization policy does not permit `pull_request_target`, the implementation should remain report-only or receive a separately reviewed privilege-separation design. The repository must not broadly relax organization policy simply to enable this feature.
@@ -215,14 +235,9 @@ The final job would run after classification, including on classifier failure, a
 
 Immediately before any mutation, this job must independently re-fetch the live author and repository IDs, base, head, commit count, state, draft status, labels, changed-file count, and existing auto-merge request. Classification is advisory until this final state check succeeds. A missing, stale, failed, or indeterminate result takes the cleanup path, which disables an auto-merge request previously created by this automation rather than leaving stale state armed.
 
-For an eligible pull request it would use the GitHub CLI already installed on GitHub-hosted runners, conceptually:
+For an eligible pull request, the implementation uses GitHub's `enablePullRequestAutoMerge` GraphQL mutation with variables, squash merge, a fixed policy marker, and `expectedHeadOid` bound to the classified head commit. GitHub stores the request while checks or review remain pending and completes it only after native branch protections are satisfied. If every gate is already satisfied, GitHub may reject storing an auto-merge request; the workflow fails closed rather than directly merging.
 
-```sh
-gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" \
-  --body "$POLICY_MARKER" "$PR_URL"
-```
-
-`GH_TOKEN` must be set explicitly to the job's ephemeral `github.token`. `PR_URL` and `HEAD_SHA` must be passed through environment variables, quoted, and never interpolated directly into generated shell source. The command enables native auto-merge while requirements remain, or merges immediately if every requirement is already satisfied. In either case GitHub enforces branch protections and the expected head SHA; `--match-head-commit` is a final compare-and-swap, not the only race control.
+`GH_TOKEN` is the job's ephemeral `github.token`. Event-derived values are passed as API variables rather than interpolated into generated query or shell source. `expectedHeadOid` is a final compare-and-swap, not the only race control.
 
 For an ineligible Dependabot pull request, the workflow should not enable auto-merge. If a policy-managed request still exists, the cleanup path should disable it. An unknown or human-enabled request should be reported without claiming ownership.
 
@@ -267,7 +282,7 @@ If maintainers later want a fully unattended path, that is a separate governance
 - Review this proposal.
 - Decide the sensitive dependency denylist and declared/resolved dependency limits.
 - Confirm which exact check names should be required.
-- Make no automation or repository-setting changes in this phase.
+- Keep `.github/dependabot-automerge-policy.json` in `report` mode.
 
 ### Phase 1: Enforce prerequisites and observe
 
@@ -275,13 +290,14 @@ If maintainers later want a fully unattended path, that is a separate governance
 - Configure exact required status checks and expected source Apps on `main`.
 - Harden Dependency Review for runtime, development, unknown, and incomplete snapshot results.
 - Rename ambiguous check contexts before requiring them.
-- Add the classifier with read-only/report-only behavior.
+- Observe the included classifier in read-only/report-only mode.
 - Run it for at least two Dependabot schedules without enabling auto-merge.
 - Compare its decisions with maintainer decisions and record false positives or unclear cases.
 
 ### Phase 2: Patch-only native auto-merge
 
 - Enable repository auto-merge.
+- Change the CODEOWNED policy mode to `patch` only after every precondition is enforced.
 - Allow the workflow to schedule eligible npm patch updates.
 - Continue requiring human approval.
 - Stop the rollout if the workflow enables auto-merge for any PR a maintainer considers outside policy.
@@ -289,6 +305,7 @@ If maintainers later want a fully unattended path, that is a separate governance
 ### Phase 3: Minor npm updates
 
 - Expand eligibility to npm minor updates only after the patch-only period is uneventful.
+- Change the CODEOWNED policy mode from `patch` to `minor` only after explicit approval.
 - Keep `0.x` minor, sensitive dependencies, large groups, workflow updates, and majors manual.
 
 Any future expansion, especially GitHub Actions updates or automatic approval, requires a new explicit decision.
@@ -297,7 +314,7 @@ Any future expansion, especially GitHub Actions updates or automatic approval, r
 
 For an individual pull request, maintainers can immediately stop a pending merge by disabling auto-merge, converting the pull request to draft, or closing it. Apply `do-not-merge` as the persistent classifier opt-out before returning it to a mergeable state.
 
-Disabling the policy workflow does not cancel auto-merge requests already stored on open pull requests. Repository-wide rollback must first enumerate open Dependabot pull requests and disable every request carrying the policy marker and expected enabling actor, then disable the workflow or repository auto-merge. A merged dependency update should be reverted through the normal pull request process.
+Disabling the policy workflow does not cancel auto-merge requests already stored on open pull requests. Repository-wide rollback first changes the CODEOWNED mode to `off`, then runs the manual `sweep` operation. The sweep cancels active policy runs, disables every request carrying the policy marker and expected enabling bot identity, and verifies that none remain. The daily scheduled run repeats this sweep while mode is `off`. A merged dependency update should be reverted through the normal pull request process.
 
 Workflow summaries should state why a PR was eligible or manual without printing tokens or unnecessary package metadata. The Actions audit trail and pull request timeline provide the record of who enabled auto-merge, who approved, which checks passed, and which commit merged.
 

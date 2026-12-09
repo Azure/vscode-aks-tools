@@ -1,0 +1,11 @@
+# Auto-merge policy code and workflows run with elevated repository permissions.
+/.github/CODEOWNERS @Azure/vscode-kubernetes-tools-admin
+/.github/dependabot.yml @Azure/vscode-kubernetes-tools-admin
+/.github/dependabot-automerge-policy.json @Azure/vscode-kubernetes-tools-admin
+/.github/workflows/ @Azure/vscode-kubernetes-tools-admin
+/package.json @Azure/vscode-kubernetes-tools-admin
+/package-lock.json @Azure/vscode-kubernetes-tools-admin
+/webview-ui/package.json @Azure/vscode-kubernetes-tools-admin
+/webview-ui/package-lock.json @Azure/vscode-kubernetes-tools-admin
+/scripts/dependabot-automerge-policy.js @Azure/vscode-kubernetes-tools-admin
+/scripts/dependabot-automerge-policy.test.js @Azure/vscode-kubernetes-tools-admin
