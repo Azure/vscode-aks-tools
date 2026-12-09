@@ -1,8 +1,8 @@
-# Dependency automation and workflow changes require the repository maintainer team.
-/.github/CODEOWNERS @Azure/vscode-kubernetes-tools-admin
-/.github/dependabot.yml @Azure/vscode-kubernetes-tools-admin
-/.github/workflows/ @Azure/vscode-kubernetes-tools-admin
-/package.json @Azure/vscode-kubernetes-tools-admin
-/package-lock.json @Azure/vscode-kubernetes-tools-admin
-/webview-ui/package.json @Azure/vscode-kubernetes-tools-admin
-/webview-ui/package-lock.json @Azure/vscode-kubernetes-tools-admin
+# Dependency automation and workflow changes require a regular repository maintainer.
+/.github/CODEOWNERS @bosesuneha @tejhan @Tatsinnit @gambtho @davidgamero
+/.github/dependabot.yml @bosesuneha @tejhan @Tatsinnit @gambtho @davidgamero
+/.github/workflows/ @bosesuneha @tejhan @Tatsinnit @gambtho @davidgamero
+/package.json @bosesuneha @tejhan @Tatsinnit @gambtho @davidgamero
+/package-lock.json @bosesuneha @tejhan @Tatsinnit @gambtho @davidgamero
+/webview-ui/package.json @bosesuneha @tejhan @Tatsinnit @gambtho @davidgamero
+/webview-ui/package-lock.json @bosesuneha @tejhan @Tatsinnit @gambtho @davidgamero
