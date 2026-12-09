@@ -43,9 +43,9 @@ pull request touching `docs/`, `scripts/`, `package.json`, `package.nls.json` or
 `.tsx` file, but when it does run it checks `.json`, `.css` and `.md` too, so format
 everything before pushing rather than only what triggered it.
 
-Pull requests are capped at **1200 changed lines** by the PR Size Checker workflow,
-excluding `package-lock.json` files. Prefer splitting larger changes into focused
-pull requests.
+Pull requests are capped at **1200 changed lines** by the PR Size Checker workflow.
+Prefer splitting the work. If a larger change is genuinely unavoidable, include
+`[skip pr-size]` in the most recent commit message.
 
 A husky pre-commit hook runs Prettier over staged files. It is installed automatically
 by `npm install` via the `prepare` script.

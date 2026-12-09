@@ -32,28 +32,6 @@ export default [
     },
     ...compat.extends("eslint:recommended", "plugin:@typescript-eslint/recommended"),
     {
-        files: ["scripts/dependabot-automerge-policy*.js"],
-        languageOptions: {
-            ecmaVersion: 2022,
-            globals: {
-                ...globals.node,
-                ...globals.mocha,
-            },
-            sourceType: "commonjs",
-        },
-        plugins: {
-            "@typescript-eslint": typescriptEslint,
-        },
-        rules: {
-            ...js.configs.recommended.rules,
-            "@typescript-eslint/no-require-imports": "off",
-            eqeqeq: ["error", "always"],
-            "no-var": "error",
-            "prefer-const": "error",
-        },
-    },
-    {
-        files: ["**/*.ts", "**/*.tsx"],
         plugins: {
             "@typescript-eslint": typescriptEslint,
         },

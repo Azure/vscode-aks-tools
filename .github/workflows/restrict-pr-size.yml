@@ -13,7 +13,6 @@ permissions:
 
 jobs:
   build:
-    name: pr-size
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -28,18 +27,26 @@ jobs:
           fetch-depth: 0
       - id: get_total_lines_changed
         run: |
-            size=$(git diff --numstat "origin/${{ env.TARGET_BRANCH }}" \
-            | awk '$1 != "-" && $2 != "-" && $3 !~ /(^|\/)package-lock\.json$/ { total += $1 + $2 } END { print total + 0 }')
+            size=$(git diff --stat origin/${{ env.TARGET_BRANCH }} \
+            | grep -v .lock \
+            | grep -v Bin \
+            | awk -F"|" '{ print $2 }' \
+            | awk '{ print $1 }' \
+            | sed '/^$/d' \
+            | paste -sd+ - \
+            | bc)
 
-            echo "size=${size}" >> "$GITHUB_ENV"
+            echo "size=${size}" >> $GITHUB_ENV
             echo ""
-            echo "Total lines changed (note: package-lock.json files are excluded from this count): "
-            echo "$size"
+            echo "Total lines changed (note: *.lock files are excluded from this count): "
+            echo $size
         shell: bash
       - run: |
-          if (( size > ${{ env.MAX_LINE_CHANGED }} ))
+          COMMITMSG=$(git log --format=%B -n 1 ${{github.event.after}})
+          echo "${COMMITMSG}"
+          if [[ $size -gt ${{ env.MAX_LINE_CHANGED }} && "${COMMITMSG}" != *"[skip pr-size]"* ]]
           then
-          echo "Warning - total lines changed is greater than ${{ env.MAX_LINE_CHANGED }}."
+          echo "Warning - total lines changed is greater than" ${{ env.MAX_LINE_CHANGED }}.
           echo "Please consider breaking this PR down."
           exit 1
           fi
