@@ -1213,7 +1213,7 @@
         "@octokit/rest": "^22.0.1",
         "@vscode/extension-telemetry": "^1.5.2",
         "@vscode/l10n": "^0.0.18",
-        "containerization-assist-mcp": "^1.5.0",
+        "containerization-assist-mcp": "^1.6.0",
         "js-yaml": "^5.5.0",
         "libsodium-wrappers": "^0.8.4",
         "move-file": "^4.1.0",
