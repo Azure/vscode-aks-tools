@@ -4,10 +4,17 @@ import * as fs from "fs";
 import { moveFile } from "move-file";
 import { Errorable, failed } from "../errorable";
 import path from "path";
+import { Readable, Writable } from "stream";
 import { pipeline } from "stream/promises";
-import * as tar from "tar";
+import * as tar from "tar-v8";
 import * as yauzl from "yauzl";
+import { createGunzip } from "zlib";
 import { longRunning } from "../host";
+
+const maximumTarEntries = 10_000;
+const maximumTarContentBytes = 512 * 1024 * 1024;
+const maximumBinaryBytes = 512 * 1024 * 1024;
+const maximumArchiveBytes = 128 * 1024 * 1024;
 
 function getToolBaseInstallFolder(toolName: string): string {
     return path.join(os.homedir(), `.vs-kubernetes/tools/${toolName}`);
@@ -114,34 +121,114 @@ function extractFileFromZip(archivePath: string, entryPath: string, destPath: st
     });
 }
 
+function getMaximumDecompressionRatio(archiveSize: number): number {
+    return Math.max(1, Math.min(100, Math.floor(maximumTarContentBytes / archiveSize)));
+}
+
+async function validateGzipArchive(archive: Buffer, maximumDecompressionRatio: number): Promise<void> {
+    let decompressedBytes = 0;
+    const maximumDecompressedBytes = Math.min(maximumTarContentBytes, archive.byteLength * maximumDecompressionRatio);
+    const gunzip = createGunzip();
+
+    await pipeline(
+        Readable.from([archive]),
+        gunzip,
+        new Writable({
+            write(chunk, _encoding, callback) {
+                decompressedBytes += chunk.byteLength;
+                callback(
+                    decompressedBytes > maximumDecompressedBytes
+                        ? new Error("Archive exceeds the decompression ratio or size limit.")
+                        : undefined,
+                );
+            },
+        }),
+    );
+
+    if (gunzip.bytesWritten !== archive.byteLength) {
+        throw new Error("Archive contains data after the gzip stream.");
+    }
+    if (decompressedBytes % 512 !== 0) {
+        throw new Error("Archive ends with a partial tar block.");
+    }
+}
+
+async function readArchiveSnapshot(archivePath: string): Promise<Buffer> {
+    const archiveFile = await fs.promises.open(archivePath, "r");
+
+    try {
+        const initialSize = (await archiveFile.stat()).size;
+        if (initialSize > maximumArchiveBytes) {
+            throw new Error("Archive exceeds the compressed size limit.");
+        }
+
+        const archive = Buffer.allocUnsafe(initialSize);
+        let offset = 0;
+        while (offset < archive.byteLength) {
+            const { bytesRead } = await archiveFile.read(archive, offset, archive.byteLength - offset, offset);
+            if (bytesRead === 0) {
+                throw new Error("Archive changed while it was being read.");
+            }
+            offset += bytesRead;
+        }
+
+        if ((await archiveFile.stat()).size !== initialSize) {
+            throw new Error("Archive changed while it was being read.");
+        }
+        return archive;
+    } finally {
+        await archiveFile.close();
+    }
+}
+
 /**
  * Extracts a single known entry from a gzipped tarball. Same guarantee as
  * `extractFileFromZip`: one entry, written only to `destPath`.
  */
-async function extractFileFromTarball(archivePath: string, entryPath: string, destPath: string): Promise<void> {
+export async function extractFileFromTarball(archivePath: string, entryPath: string, destPath: string): Promise<void> {
     const wantedEntry = toArchiveEntryPath(entryPath);
-    let writeCompleted: Promise<void> | undefined;
+    let extracted = false;
+    let entryCount = 0;
+    let totalContentBytes = 0;
+    const archive = await readArchiveSnapshot(archivePath);
+    const maximumDecompressionRatio = getMaximumDecompressionRatio(archive.byteLength);
+
+    // tar stops at its end marker, which can occur before gzip validates its
+    // trailer. Drain the bounded gzip stream through EOF before writing anything.
+    await validateGzipArchive(archive, maximumDecompressionRatio);
 
     await tar.list({
+        input: archive,
         file: archivePath,
-        onReadEntry: (entry) => {
-            // First match wins. A tar is append-only, so the same path may legally
-            // appear more than once; attaching twice would start two concurrent
-            // writes to `destPath` and interleave them. Entries we don't attach to
-            // are drained by tar, so parsing continues either way.
-            if (writeCompleted || toArchiveEntryPath(entry.path) !== wantedEntry) {
+        maxDecompressionRatio: maximumDecompressionRatio,
+        strict: true,
+        filter: (_entryPath, entry) => {
+            entryCount += 1;
+            totalContentBytes += entry.size;
+            if (entryCount > maximumTarEntries || totalContentBytes > maximumTarContentBytes) {
+                throw new Error("Archive exceeds the extraction safety limits.");
+            }
+            return true;
+        },
+        onEntry: async (entry) => {
+            if (extracted || toArchiveEntryPath(entry.path) !== wantedEntry) {
                 return;
             }
+            if (!new Set(["File", "OldFile", "ContiguousFile"]).has(entry.type)) {
+                throw new Error(`Archive entry ${wantedEntry} is not a regular file.`);
+            }
+            if (entry.size > maximumBinaryBytes) {
+                throw new Error(`Archive entry ${wantedEntry} exceeds the binary size limit.`);
+            }
 
-            writeCompleted = pipeline(entry, fs.createWriteStream(destPath));
+            extracted = true;
+            await pipeline(entry.body, fs.createWriteStream(destPath));
         },
     });
 
-    if (!writeCompleted) {
+    if (!extracted) {
         throw new Error(`Archive does not contain an entry named ${wantedEntry}.`);
     }
-
-    await writeCompleted;
 }
 
 async function extractBinaryFromArchive(archivePath: string, entryPath: string, destPath: string): Promise<void> {
