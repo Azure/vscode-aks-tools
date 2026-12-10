@@ -8,7 +8,7 @@
     "l10n": "./l10n",
     "icon": "resources/aks-tools.png",
     "engines": {
-        "vscode": "^1.125.0"
+        "vscode": "^1.146.0"
     },
     "capabilities": {
         "untrustedWorkspaces": {
