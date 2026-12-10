@@ -11,6 +11,9 @@ of this one.
 Right-click your AKS cluster > **Merge into Kubeconfig** to add the cluster to your existing
 kubeconfig file, leaving any other contexts in place.
 
+After creating a cluster with **Create Cluster From VS Code**, you can also select
+**Merge into Kubeconfig** directly from the success page.
+
 ## Save Kubeconfig
 
 Right-click your AKS cluster > **Save Kubeconfig** to write the cluster's kubeconfig to a

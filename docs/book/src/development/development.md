@@ -8,7 +8,7 @@ These can all be run from the command line in the root of the repository (with `
 
 - **Node.js 22.** This is the version CI builds and packages with. There is no
   `engines.node` constraint or `.nvmrc`, so nothing enforces it locally.
-- VS Code `^1.110.0`, per `engines.vscode`.
+- VS Code `^1.146.0`, per `engines.vscode`.
 
 ## Environment Initialization
 

@@ -6,11 +6,11 @@ Right-click your AKS cluster > **Show In Azure Portal** to navigate to AKS clust
 
 ## Show Properties
 
-Right-click your AKS cluster > **Show Properties** to display the AKS cluster and agent pool properties like provisioning state, fqdn, k8s version, along with node properties like node version, vm type, vm size, o/s type, o/s disk size and nodes provisioning state.
+Right-click your AKS cluster > **Show Properties** to display AKS cluster and agent pool properties such as provisioning state, FQDN, Kubernetes version, node version, VM type and size, operating system, disk size, and node provisioning state.
 
-This page also enables some useful cluster and node pool level operations like `Abort Last Operation` (at cluster and agent pool level) and `Reconcile`.
+This page also enables cluster and node pool operations such as `Abort Last Operation` and `Reconcile`.
 
-This page now also enable information box for the users to quickly see available kuberentes versions available for the cluster to upgrade and if the current version is out of support or not.
+The version information identifies available Kubernetes upgrades and whether the current version is out of support. If upgrade-profile data is temporarily unavailable, core cluster properties remain visible, unknown values are identified, and the page offers a retry instead of enabling operations without enough state.
 
 ![Abort operation](../resources/show-properties-abort.png)
 ![Reconcile operation](../resources/show-properties-reconcile.png)
@@ -22,7 +22,7 @@ Right-click your Azure subscription > **Create Cluster** > **Create Cluster From
 
 ## Create cluster
 
-Right-click your Azure subscription > **Create Cluster** > **Create Cluster From VS Code**, which starts a 2-step wizard for you to enter a valid cluster name and select an existing resource group. The VS Code experience will then notify user with the deployment progress and present you with the **Navigate to Portal** link when it completes successfully.
+Right-click your Azure subscription > **Create Cluster** > **Create Cluster From VS Code** to start a two-step wizard where you enter a valid cluster name and select an existing resource group. The deployment page keeps the selected cluster details visible, retries transient status errors, and preserves the Azure Portal link if status tracking is lost. After successful creation, you can navigate to the cluster in the portal or merge it directly into your kubeconfig.
 
 ![Step 1: Create Cluster Name](../resources/vscode-create-cluster-step-1.png)
 
