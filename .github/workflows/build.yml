@@ -51,6 +51,9 @@ jobs:
         npm run install:all
     - name: Lint
       run: npm run lint:all
+    - name: Test official npm restore configuration
+      if: runner.os == 'Linux'
+      run: npm run test:scripts -- --grep "official npm restore"
     - name: Smoke test (Linux)
       run: xvfb-run -a npm run test
       if: runner.os == 'Linux'
