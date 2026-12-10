@@ -1,5 +1,7 @@
 import * as path from "path";
 import { runTests } from "@vscode/test-electron";
+import { minVersion } from "semver";
+import meta from "../../package.json";
 
 async function main() {
     try {
@@ -10,6 +12,10 @@ async function main() {
         // The path to test runner
         // Passed to --extensionTestsPath
         const extensionTestsPath = path.resolve(__dirname, "./suite/index");
+        const minimumVscodeVersion = minVersion(meta.engines.vscode)?.version;
+        if (!minimumVscodeVersion) {
+            throw new Error(`Invalid VS Code engine range: ${meta.engines.vscode}`);
+        }
 
         // Download VS Code, unzip it and run the integration test.
         //
@@ -24,7 +30,7 @@ async function main() {
         //
         // Test against the minimum VS Code version supported by the extension.
         await runTests({
-            version: "1.146.0",
+            version: minimumVscodeVersion,
             extensionDevelopmentPath,
             extensionTestsPath,
         });
