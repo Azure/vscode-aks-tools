@@ -4,7 +4,7 @@
 
 **Scope:** Repository maintenance
 
-**Last updated:** December 9, 2026
+**Last updated:** December 10, 2026
 
 ## Decision requested
 
@@ -27,6 +27,119 @@ The proposed first version would:
 
 "Auto-merge" does not mean bypassing review or CI. It means that, after a maintainer approves an eligible pull request, GitHub completes the merge when every required gate is green. This removes merge babysitting without removing human oversight.
 
+## The core idea: policy decides, AI assists
+
+The goal is not to let AI merge dependency updates. The goal is to turn repetitive maintenance into structured evidence so maintainers spend attention where judgment is actually required.
+
+```text
+Dependabot patch update
+        |
+        v
+deterministic policy gates ---- fail or uncertain ----> owner review
+        |
+        | candidate
+        v
+optional AI maintenance brief
+  - summarize release notes
+  - explain dependency role
+  - highlight unusual signals
+  - suggest focused validation
+        |
+        v
+required CI + human approval + native GitHub auto-merge
+
+minor update ---- observation first, then the same gated path
+
+major / prerelease / 0.x minor / sensitive / unknown update
+        |
+        +---------------------------------------------> owner review
+```
+
+This gives routine patch updates a path toward becoming one less thing to revisit, while major updates remain owner-led engineering work. A major can change APIs, runtime requirements, packaging, generated code, permissions, or product behavior even when its release notes look simple. AI can prepare a migration brief for a major update, but it cannot make that product decision.
+
+### Deterministic candidate contract
+
+The classifier, not an AI model, produces the candidate classification. Classification alone never authorizes a write. A separately reviewed apply job would still need to re-fetch and validate the live pull request state before requesting native auto-merge.
+
+Merge candidacy and advisory routing must remain separate so that generating a migration brief for a major can never make that major merge-eligible. A future advisory step should receive a small fact object such as:
+
+```json
+{
+  "mergeCandidate": true,
+  "advisoryMode": "routine-update-brief",
+  "updateLevel": "patch",
+  "dependencies": [
+    { "name": "example-package", "from": "3.4.1", "to": "3.4.2" }
+  ],
+  "changedFiles": ["package.json", "package-lock.json"],
+  "dependencyReview": "passed",
+  "requiredChecks": "pending",
+  "aiMay": ["summarize", "highlight-risk-signals", "suggest-tests"],
+  "aiMustNot": ["change-policy-decision", "approve", "enable-auto-merge", "merge"]
+}
+```
+
+The model must not receive repository write permission, a merge token, or executable pull request content. Its output must never be parsed as an eligibility decision.
+
+For a major update, the same shape would explicitly contain `"mergeCandidate": false` and `"advisoryMode": "owner-migration-brief"`. No later step may translate advisory mode into merge candidacy.
+
+### Example advisory prompt
+
+The exact model and GitHub-native integration are intentionally deferred to a separate review. The useful core is the prompt contract:
+
+```text
+You are an advisory dependency-maintenance assistant.
+
+The deterministic policy decision is authoritative and cannot be changed.
+Use only the supplied package versions, release-note text, dependency role,
+and CI facts. Do not execute code, recommend bypassing a gate, approve, or merge.
+
+Return:
+1. A two-sentence maintenance summary.
+2. Any signal that deserves human attention.
+3. Focused tests worth checking beyond required CI.
+4. For a major update, a migration checklist and explicit OWNER REVIEW label.
+5. Unknown when evidence is missing; do not guess.
+```
+
+An observation-only report could look like:
+
+```text
+Deterministic policy: PATCH CANDIDATE
+Why: verified Dependabot identity; manifest/lockfile only; no resolved major;
+     dependency review passed; package is not on the sensitive list.
+
+AI maintenance brief (advisory only):
+- Release appears limited to parser error handling.
+- No runtime or engine change found in supplied notes.
+- Confirm the existing parser tests and cross-platform build checks.
+
+Merge authority: repository protections + maintainer approval, never AI.
+```
+
+### Possible future observation-only AI step
+
+This is pseudocode, not an enabled workflow. Any concrete action, model endpoint, permissions, data retention, and prompt-injection boundary require a separate security review.
+
+```yaml
+jobs:
+  ai-maintenance-brief:
+    needs: classify
+    if: needs.classify.outputs.advisory_mode != 'none'
+    # Separate, non-required job with no repository API permissions or secrets.
+    permissions: {}
+    steps:
+      - name: Generate optional maintenance brief
+        # Invocation mechanism intentionally omitted. A future design must use
+        # a provider-scoped model credential with no repository API authority.
+        # Input: bounded policy JSON + allowlisted, byte-limited release notes.
+        # Output: bounded, escaped, attributed workflow-summary text only.
+```
+
+Release-note text and model output are untrusted data. A future implementation must not follow model-selected URLs, expose CI logs or environment data, or rely on prompt instructions as the security boundary. Claims should be attributed, for example “supplied release notes state,” rather than presented as independently verified facts.
+
+If the AI service is unavailable, manipulated, or returns malformed output, the deterministic classifier remains usable and unchanged. The AI job must be non-required, and its failure cannot enable a candidate, fail a required gate, suppress the deterministic result, or affect pull request state. AI adds explanation, not authority.
+
 ## Goals
 
 - Reduce the time maintainers spend repeatedly revisiting routine dependency pull requests.
@@ -45,6 +158,8 @@ The proposed first version would:
 - Parsing pull request titles to infer update risk.
 - Automatically merging GitHub Actions updates in the initial rollout.
 - Replacing Dependabot with another dependency update service.
+- Letting AI determine eligibility, approve, enable auto-merge, or merge.
+- Treating an AI-generated summary as security evidence or a required check.
 
 ## Current repository state
 
@@ -290,6 +405,7 @@ If maintainers later want a fully unattended path, that is a separate governance
 - Observe the included classifier in read-only/report-only mode.
 - Run it for at least two Dependabot schedules without enabling auto-merge.
 - Compare its decisions with maintainer decisions and record false positives or unclear cases.
+- Optionally compare an advisory AI maintenance brief with maintainer notes, without changing classification or pull request state.
 
 ### Phase 2: Patch-only native auto-merge
 
@@ -336,6 +452,9 @@ Zero direct or resolved major updates scheduled by this workflow is a hard invar
 4. Should otherwise-eligible security updates follow this policy despite not receiving the version-update cooldown?
 5. Should Docs Check be converted to an always-reporting workflow so it can become a required check?
 6. How long should each report-only and patch-only rollout phase run?
+7. Would a short AI maintenance brief reduce review time, or add noise?
+8. Which evidence is safe and useful to provide to an advisory model?
+9. Should AI summaries be limited to candidates, or also prepare migration checklists for owner-reviewed majors?
 
 ## References
 
