@@ -229,10 +229,70 @@ on node, namespace, pod, container and custom-resource names as soon as they are
 back from the cluster, and again on any that return over the webview channel. A
 conforming API server only ever assigns DNS-1123 names, so rejecting anything else costs
 nothing for real clusters.</p>
-<p>Some kubectl calls still build command strings, because the <code>KubectlV1.invokeCommand</code>
-API the kubernetes-tools dependency exposes only accepts a string and runs it through a
-shell. Boundary validation is what keeps those safe today; prefer the array-based
-<code>streamKubectlOutput</code> lane where a streaming result works.</p>
+<p>Invoke kubectl with <code>invokeKubectlCommandArgs(kubectl, kubeConfigFile, args)</code> from
+<code>src/commands/utils/kubectl.ts</code>. Buffered commands use an AKS-owned one-shot runner,
+not the Kubernetes extension’s private child-process list. It launches kubectl with
+an argument array and no shell, adds <code>--kubeconfig</code> at the end or before a <code>--</code>
+separator, and releases completed commands. Deactivating AKS cancels active commands.</p>
+<p>The runner reads user-configured executable paths, including OS-specific and legacy
+overrides. Executable path substitutions read only user/default configuration values,
+the host environment, <code>${userHome}</code>, and <code>${pathSeparator}</code>. Workspace/editor variables,
+command substitutions, and relative executable paths are rejected. Bare executable
+names are resolved only through absolute PATH entries.
+Workspace-level executable settings are ignored. It preserves Windows executable
+suffixes, plugin PATH entries, Windows HOME, WSL routing and automatic client-version
+selection. Automatic selection probes the target kubeconfig, validates the returned
+version, and reuses the existing binary downloader. If inference or downloading fails,
+it keeps the already selected client, matching the previous fallback. WSL uses a fixed shell probe to
+read the default shell’s PATH; no kubectl arguments enter that probe. WSL lookup and
+execution exclude empty and relative PATH entries, require absolute executable paths,
+and launch helper utilities by absolute path.</p>
+<p>With the Snap compatibility flag enabled on Linux or WSL, stdout passes through a
+separate <code>/bin/cat</code> process rather than a shell pipeline. The native copier is disabled
+on Windows and macOS. The result retains kubectl’s exit code and
+separate stderr. Signal termination of either child, spawn, output-limit and copier
+failures remain errors even under <code>NonZeroExitCodeBehaviour.Succeed</code>; ordinary
+nonzero kubectl exits retain complete
+<code>{ code, stdout, stderr }</code> results in that mode.</p>
+<p>Execution flow:</p>
+<pre><code class="language-text">AKS arguments + optional stdin
+  -&gt; resolve kubectl and execution settings
+  -&gt; kubectl process -&gt; optional Snap stdout copier
+  -&gt; exit code, stdout and stderr
+</code></pre>
+<p>Pass optional input and diagnostic masks as a fifth argument:</p>
+<pre><code class="language-typescript">invokeKubectlCommandArgs(kubectl, kubeConfigFile, [&quot;create&quot;, &quot;-f&quot;, &quot;-&quot;], undefined, {
+    stdin: secretJson,
+    sensitiveStdin: true,
+});
+</code></pre>
+<p>Mark local-file argument positions with <code>localFileArgs</code>, for example <code>{ localFileArgs: [2] }</code>
+for <code>[&quot;apply&quot;, &quot;-f&quot;, manifestPath]</code>. WSL translates these paths and the kubeconfig with
+<code>wslpath</code>; native execution leaves them unchanged. Pod command arguments and remote
+URLs are not local files and must not be marked. Commands typed in the Run Kubectl
+Command panel use guest paths when WSL is enabled.</p>
+<p>Keep credentials out of argv and temporary files. Mark sensitive argument positions
+with <code>sensitiveArgs</code>, for example the KAITO JSON body. Command descriptions also
+redact joined and split <code>--from-literal</code> values and curl data arguments. Sensitive
+command failures omit raw diagnostic details, which may echo the input. Successful
+results and <code>Succeed</code> results are not redacted, so callers must not log sensitive
+output. The KAITO test panel prohibits console logging.</p>
+<p>The kubernetes-tools string API,
+<code>kubectl.api.invokeCommand</code>, runs in a shell and an eslint rule rejects it. The only
+exceptions are constant commands on the default kubeconfig, each marked with an
+<code>eslint-disable</code> comment. The Run Kubectl Command panel splits what the user typed with
+<code>parseKubectlCommandArgs</code>, preserving quoted UNC paths. Pipes and redirection are not
+supported there. Existing long-running streams keep their observation integration;
+the one-shot runner does not change it.</p>
+<p>Some paths still reach a shell: commands sent to a terminal with <code>terminal.sendText</code>, and
+vscode-kubernetes-tools tree nodes, which build kubectl strings from the resource names
+they are given. Validate any cluster-supplied value before it reaches one of these, for
+example a port with <code>parseServicePort</code> or a name with <code>isValidK8sName</code>. An eslint rule flags
+<code>sendText</code>, so each use needs an <code>eslint-disable</code> comment saying why its values are safe.</p>
+<p>kubectl output is capped at 20 MiB per stream, matching the old maxBuffer limit.
+Larger output stops kubectl and its optional stdout copier and returns an error.
+Before release, run native Windows, live WSL and Snap-confinement smoke tests in
+addition to the cross-platform argument and settings tests.</p>
 <h2 id="checks-that-gate-a-pull-request"><a class="header" href="#checks-that-gate-a-pull-request">Checks that gate a pull request</a></h2>
 <p>Run these before pushing. Each has a corresponding CI job.</p>
 <ul>
@@ -514,6 +574,7 @@ placement are controlled by that extension and can change independently of this 
 </tbody></table>
 </div>
 <p>User can also run custom commands by typing or editing <code>kubectl</code> command parameters in the text field. Custom commands can optionally be saved for future use..</p>
+<p>Commands run kubectl directly rather than through a shell, so shell features such as pipes (<code>|</code>) and redirection (<code>&gt;</code>) are not supported. Saved commands are stored in the <code>azure.customkubectl.commands</code> user setting; values in workspace settings are ignored.</p>
 <p><img src="features/../resources/kubectl-command-panel.png" alt="Kubectl command panel" /></p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="manage-cluster-operations"><a class="header" href="#manage-cluster-operations">Manage Cluster Operations</a></h1>
 <h2 id="run-cluster-operations-from-your-aks-cluster"><a class="header" href="#run-cluster-operations-from-your-aks-cluster">Run cluster operations from your AKS cluster</a></h2>
