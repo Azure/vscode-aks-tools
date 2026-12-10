@@ -1,13 +1,19 @@
 # How to Release
 
-To make a new release and publish it to the marketplace you have to follow the following steps.
+1. Create a `publish-x.y.z` branch from the latest `main`.
+2. Run `npm version x.y.z --no-git-tag-version` to update `package.json` and
+   `package-lock.json`. Do not create a local tag.
+3. Review the pinned third-party versions described below. Only update a pin after
+   validating its platform assets or generated workflow on a real cluster.
+4. Add `docs/book/src/release/whats-new-x.y.z.md`, remove the previous What's New
+   page, and update the release links in `SUMMARY.md` and `release.md`.
+5. Run the lint, test, documentation, production build, and packaging checks.
+6. Open the release PR, get approval, and merge it.
+7. Run the internal signed 1ES pipeline from the merged `main` branch with
+   `publishVersion` set explicitly to `x.y.z`.
 
-1. Create a branch `publish-x.y.z`
-2. Update `package.json` with the new version
-3. Refresh the pinned third-party versions (see [Pinned third-party versions](#pinned-third-party-versions) below)
-4. Add a section to `CHANGELOG.md` with the header `## [x.y.z]` (N.B: make sure to write the new version in square brackets as the `changelog-reader` action only works if the `CHANGELOG.md` file follows the [Keep a Changelog standard](https://github.com/olivierlacan/keep-a-changelog))
-5. Create a new PR, get approval and merge
-6. Run the `Build & Publish` workflow manually from the GH Actions tab
+`CHANGELOG.md` is deprecated and must not receive new release entries. Reader-facing
+release notes live in the What's New page and the GitHub Release.
 
 ## Pinned third-party versions
 
@@ -58,17 +64,17 @@ Skim the release notes of the target major before bumping. Recent Azure/* action
 
 **Do not bump a version without a smoke test** — generate a workflow via the extension, push it to a real branch on a real AKS cluster, and confirm the run succeeds. Bumping blindly is worse than staying pinned.
 
-## Build & Publish 
+## Internal 1ES publish pipeline
 
-The `Build & Publish` workflow allows to create a new release, package it in a VSIX file and publish to the VSCode marketplace with a single click.
+Publishing is handled by `.azurepipelines/1es-pipeline.yml`, not by a public GitHub
+Actions workflow. The pipeline uses internal Azure DevOps service connections to:
 
-The only requirement needed to run the workflow is to have a secret named `VS_MARKETPLACE_TOKEN` containing the Personal Access Token of the publisher. You can find more infos about how to create a publisher/token in the [official documentation](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#create-a-publisher)
+1. Install dependencies through Microsoft's package-feed proxy.
+2. Build the extension and package the VSIX.
+3. Generate and sign the extension manifest through ESRP.
+4. Publish the signed VSIX to the Visual Studio Marketplace using Azure identity.
+5. Create the version tag and GitHub Release, then attach the VSIX and signing files.
 
-Once everything is set up and you followed all first 4 steps in the previous section, you are ready to trigger the `Build & Publish` workflow.
-This is what it actually does:
-
-1. Install all dependencies and build the project
-2. Check if the `CHANGELOG.md` contains a section related to the new version
-3. Create a new release
-4. Create the VSIX file and publish it to the marketplace
-5. Attach the VSIX file to the new release
+The `publishVersion` pipeline parameter controls the GitHub tag and release title; it
+does not change the version embedded in the extension. Confirm that it exactly matches
+the version in `package.json` before starting the pipeline.
