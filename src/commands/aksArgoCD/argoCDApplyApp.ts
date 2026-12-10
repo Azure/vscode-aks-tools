@@ -770,14 +770,13 @@ export async function argoCDApplyApp(_context: IActionContext, target: unknown):
         const applyResult = await longRunning(
             l10n.t("Applying Argo CD Application '{0}' to '{1}'…", appName, clusterName),
             () =>
-                invokeKubectlCommandArgs(kubectl, kubeConfigFile.filePath, [
-                    "apply",
-                    "-n",
-                    targetNamespace,
-                    "-f",
-                    fileUri.fsPath,
-                    "--validate=false",
-                ]),
+                invokeKubectlCommandArgs(
+                    kubectl,
+                    kubeConfigFile.filePath,
+                    ["apply", "-n", targetNamespace, "-f", fileUri.fsPath, "--validate=false"],
+                    undefined,
+                    { localFileArgs: [4] },
+                ),
         );
 
         if (failed(applyResult)) {

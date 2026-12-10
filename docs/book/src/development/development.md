@@ -67,11 +67,13 @@ suffixes, plugin PATH entries, Windows HOME, WSL routing and automatic client-ve
 selection. Automatic selection probes the target kubeconfig, validates the returned
 version, and reuses the existing binary downloader. If inference or downloading fails,
 it keeps the already selected client, matching the previous fallback. WSL uses a fixed shell probe to
-read the default shell's PATH; no kubectl arguments enter that probe. Host kubeconfig
-paths are translated with `wslpath` using an argument array.
+read the default shell's PATH; no kubectl arguments enter that probe. WSL lookup and
+execution exclude empty and relative PATH entries, require absolute executable paths,
+and launch helper utilities by absolute path.
 
-With the Snap compatibility flag enabled, stdout passes through a separate `cat`
-process rather than a shell pipeline. The result retains kubectl's exit code and
+With the Snap compatibility flag enabled on Linux or WSL, stdout passes through a
+separate `/bin/cat` process rather than a shell pipeline. The native copier is disabled
+on Windows and macOS. The result retains kubectl's exit code and
 separate stderr. Signal termination of either child, spawn, output-limit and copier
 failures remain errors even under `NonZeroExitCodeBehaviour.Succeed`; ordinary
 nonzero kubectl exits retain complete
@@ -94,6 +96,12 @@ invokeKubectlCommandArgs(kubectl, kubeConfigFile, ["create", "-f", "-"], undefin
     sensitiveStdin: true,
 });
 ```
+
+Mark local-file argument positions with `localFileArgs`, for example `{ localFileArgs: [2] }`
+for `["apply", "-f", manifestPath]`. WSL translates these paths and the kubeconfig with
+`wslpath`; native execution leaves them unchanged. Pod command arguments and remote
+URLs are not local files and must not be marked. Commands typed in the Run Kubectl
+Command panel use guest paths when WSL is enabled.
 
 Keep credentials out of argv and temporary files. Mark sensitive argument positions
 with `sensitiveArgs`, for example the KAITO JSON body. Command descriptions also

@@ -26,6 +26,7 @@ export interface KubectlCommandOptions {
     readonly stdin?: string;
     readonly sensitiveArgs?: readonly number[];
     readonly sensitiveStdin?: boolean;
+    readonly localFileArgs?: readonly number[];
 }
 
 export function getVersion(
@@ -69,6 +70,7 @@ export async function invokeKubectlCommandArgs(
             commandArgs,
             getKubectlSettings(),
             createAuthPromptMonitor,
+            options.localFileArgs,
         );
         const result = await kubectlProcessRunner.execute(invocation, options.stdin, createAuthPromptMonitor());
         if (result.code !== 0 && exitCodeBehaviour !== NonZeroExitCodeBehaviour.Succeed) {
@@ -135,29 +137,42 @@ let authOutputChannel: vscode.OutputChannel | undefined;
  */
 export function createAuthPromptMonitor(): { onStderr(text: string): void; onExit(code: number | null): void } {
     let pending = "";
+    let displayed = 0;
     let promptDetected = false;
+
+    const display = (line: string) => {
+        // Do not copy unrelated command diagnostics into the authentication output.
+        if (!AUTH_PROMPT_PATTERN.test(line) && !(promptDetected && /^\s*(?:enter|use)(?: the)? code\b/i.test(line))) {
+            return;
+        }
+        if (!promptDetected) {
+            promptDetected = true;
+            authOutputChannel ??= vscode.window.createOutputChannel("AKS: kubectl authentication");
+            authOutputChannel.show(true);
+            if (!authNotificationShown) {
+                authNotificationShown = true;
+                vscode.window.showWarningMessage(
+                    l10n.t("Authentication required. See the output panel for instructions."),
+                );
+                // Show one prompt for concurrent calls.
+                setTimeout(() => (authNotificationShown = false), 1000);
+            }
+        }
+        authOutputChannel?.append(line.slice(displayed));
+        displayed = line.length;
+    };
 
     return {
         onStderr(text: string) {
             pending += text;
             let newlineIndex = pending.indexOf("\n");
             while (newlineIndex !== -1) {
-                const line = pending.slice(0, newlineIndex).trim();
+                display(pending.slice(0, newlineIndex + 1));
                 pending = pending.slice(newlineIndex + 1);
-                if (AUTH_PROMPT_PATTERN.test(line) && !authNotificationShown) {
-                    authNotificationShown = true;
-                    promptDetected = true;
-                    authOutputChannel ??= vscode.window.createOutputChannel("AKS: kubectl authentication");
-                    authOutputChannel.appendLine(line);
-                    authOutputChannel.show(true);
-                    vscode.window.showWarningMessage(
-                        l10n.t("Authentication required. See the output panel for instructions."),
-                    );
-                    // Show one prompt for concurrent calls.
-                    setTimeout(() => (authNotificationShown = false), 1000);
-                }
+                displayed = 0;
                 newlineIndex = pending.indexOf("\n");
             }
+            display(pending);
         },
         onExit(code: number | null) {
             if (promptDetected && code === 0) {

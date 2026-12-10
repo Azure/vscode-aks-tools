@@ -6,6 +6,8 @@ import * as sinon from "sinon";
 import * as vscode from "vscode";
 import * as k8s from "vscode-kubernetes-tools-api";
 import * as kubectl from "../../commands/utils/kubectl";
+import * as executable from "../../commands/utils/kubectlExecutable";
+import { kubectlProcessRunner } from "../../commands/utils/kubectlProcess";
 import * as kaito from "../../panels/utilities/KaitoHelpers";
 import { KaitoTestPanelDataProvider } from "../../panels/KaitoTestPanel";
 import { ReadyAzureSessionProvider } from "../../auth/types";
@@ -53,6 +55,28 @@ describe("Kubectl review regressions", () => {
             "kubectl create secret generic repo --from-literal password=***",
         );
         assert.strictEqual(args[5], "password=private-token=tail");
+    });
+
+    it("forwards local-file positions to the resolver without mutating caller arguments", async () => {
+        const resolve = sinon.stub(executable, "resolveKubectlInvocation").resolves({
+            executable: process.execPath,
+            args: [],
+            env: {},
+        });
+        sinon.stub(kubectlProcessRunner, "execute").resolves({ code: 0, stdout: "", stderr: "" });
+        const args = ["apply", "-f", String.raw`C:\team one\manifest.yaml`];
+
+        const result = await kubectl.invokeKubectlCommandArgs(
+            { available: true, api: {} as k8s.KubectlV1 },
+            "/config",
+            args,
+            undefined,
+            { localFileArgs: [2] },
+        );
+
+        assert.ok(result.succeeded);
+        assert.deepStrictEqual(resolve.firstCall.args[4], [2]);
+        assert.deepStrictEqual(args, ["apply", "-f", String.raw`C:\team one\manifest.yaml`]);
     });
 
     it("keeps KAITO request bodies out of command descriptions", () => {
@@ -128,6 +152,12 @@ describe("Kubectl review regressions", () => {
         } as unknown as vscode.WorkspaceConfiguration;
         sinon.stub(vscode.workspace, "getConfiguration").returns(config);
         const legacySpawnAsChild = sinon.stub().resolves(source);
+        const settings = executable.getKubectlSettings();
+        sinon.stub(executable, "getKubectlSettings").returns({
+            ...settings,
+            platform: "linux",
+            file: "/usr/bin/kubectl",
+        });
         const api = { kubectl: { legacySpawnAsChild } } as unknown as k8s.KubectlV1;
         setImmediate(() => {
             source.stdout.end("partial output");
@@ -147,7 +177,7 @@ describe("Kubectl review regressions", () => {
         assert.ok(result.succeeded, result.succeeded ? "" : result.error);
         assert.deepStrictEqual(result.result, { code: 7, stdout: "partial output", stderr: "Forbidden" });
         sinon.assert.calledTwice(spawn);
-        assert.strictEqual(spawn.secondCall.args[0], "cat");
+        assert.strictEqual(spawn.secondCall.args[0], "/bin/cat");
         assert.strictEqual(spawn.secondCall.args[2]?.shell, false);
         assert.strictEqual(sink.stdin.read()?.toString(), "partial output");
     });

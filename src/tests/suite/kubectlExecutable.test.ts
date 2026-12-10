@@ -283,13 +283,110 @@ describe("Kubectl settings and executable resolution", () => {
     it("adds a shell-free output copier only when Snap compatibility is enabled", async () => {
         const invocation = await resolveKubectlInvocation("/config", ["get", "pods"], settings({ snap: true }));
 
-        assert.deepStrictEqual(invocation.pipeTo, { executable: "cat", args: [] });
+        assert.deepStrictEqual(invocation.pipeTo, { executable: "/bin/cat", args: [] });
+    });
+
+    it("does not enable the native Snap copier on Windows or macOS", async () => {
+        for (const platform of ["win32", "darwin"] as const) {
+            const invocation = await resolveKubectlInvocation(
+                "/config",
+                ["get", "pods"],
+                settings({
+                    platform,
+                    file: platform === "win32" ? "C:\\tools\\kubectl.exe" : "/usr/bin/kubectl",
+                    snap: true,
+                }),
+            );
+
+            assert.strictEqual(invocation.pipeTo, undefined);
+        }
+    });
+
+    it("filters relative and empty guest PATH entries before WSL lookup and execution", async () => {
+        const execute = sinon.stub(kubectlProcessRunner, "execute").callsFake(async (probe) => ({
+            code: 0,
+            stdout: probe.args[1] === "/bin/sh" ? ".:relative/bin::/usr/local/bin:/usr/bin:\n" : "/usr/bin/kubectl\n",
+            stderr: "",
+        }));
+
+        const invocation = await resolveKubectlInvocation(
+            "/config",
+            ["get", "pods"],
+            settings({
+                file: undefined,
+                platform: "win32",
+                useWsl: true,
+                env: { SystemRoot: "C:\\Windows" },
+            }),
+        );
+
+        assert.ok(execute.secondCall.args[0].args.includes("PATH=/usr/local/bin:/usr/bin"));
+        assert.ok(invocation.args.includes("PATH=/usr/bin:/usr/local/bin:/usr/bin"));
+
+        execute.resolves({ code: 0, stdout: ".:relative/bin::\n", stderr: "" });
+        const emptyPath = await resolveKubectlInvocation(
+            "/config",
+            ["get", "pods"],
+            settings({
+                file: "/usr/bin/kubectl",
+                platform: "win32",
+                useWsl: true,
+                env: { SystemRoot: "C:\\Windows" },
+            }),
+        );
+        assert.ok(emptyPath.args.includes("PATH=/usr/bin"));
+    });
+
+    it("rejects a relative executable returned by the WSL lookup", async () => {
+        sinon.stub(kubectlProcessRunner, "execute").callsFake(async (probe) => ({
+            code: 0,
+            stdout: probe.args[1] === "/bin/sh" ? "/usr/bin\n" : "./kubectl\n",
+            stderr: "",
+        }));
+
+        await assert.rejects(
+            () =>
+                resolveKubectlInvocation(
+                    "/config",
+                    ["get", "pods"],
+                    settings({
+                        file: undefined,
+                        platform: "win32",
+                        useWsl: true,
+                        env: { SystemRoot: "C:\\Windows" },
+                    }),
+                ),
+            /absolute.*WSL|WSL.*absolute/,
+        );
+    });
+
+    it("translates only explicitly marked local files for WSL, leaving pod arguments intact", async () => {
+        const execute = sinon.stub(kubectlProcessRunner, "execute").callsFake(async (probe) => ({
+            code: 0,
+            stdout: probe.args.includes("-u") ? "/mnt/c/team one/manifest.yaml\n" : "/usr/bin\n",
+            stderr: "",
+        }));
+        const file = String.raw`C:\team one\manifest.yaml`;
+        const candidate = settings({ platform: "win32", useWsl: true, env: { SystemRoot: "C:\\Windows" } });
+
+        const invocation = await resolveKubectlInvocation("/config", ["apply", "-f", file], candidate, undefined, [2]);
+        assert.ok(invocation.args.includes("/mnt/c/team one/manifest.yaml"));
+        assert.ok(!invocation.args.includes(file));
+
+        execute.resetHistory();
+        const podInvocation = await resolveKubectlInvocation("/config", ["exec", "pod", "--", "cat", file], candidate);
+        assert.ok(podInvocation.args.includes(file));
+        sinon.assert.calledOnce(execute);
+
+        const native = await resolveKubectlInvocation("/config", ["apply", "-f", file], settings(), undefined, [2]);
+        assert.ok(native.args.includes(file));
     });
 
     it("routes WSL through the system executable and translates host kubeconfig paths as argv", async () => {
         const execute = sinon.stub(kubectlProcessRunner, "execute").callsFake(async (invocation) => ({
             code: 0,
-            stdout: invocation.args[1] === "wslpath" ? "/mnt/c/team one/config\n" : "/usr/local/bin:/usr/bin\n",
+            stdout:
+                invocation.args[1] === "/usr/bin/wslpath" ? "/mnt/c/team one/config\n" : "/usr/local/bin:/usr/bin\n",
             stderr: "",
         }));
         const invocation = await resolveKubectlInvocation(
@@ -307,14 +404,14 @@ describe("Kubectl settings and executable resolution", () => {
         assert.ok(execute.args.every(([probe]) => probe.executable === "C:\\Windows\\System32\\wsl.exe"));
         assert.deepStrictEqual(execute.firstCall.args[0].args, [
             "--exec",
-            "wslpath",
+            "/usr/bin/wslpath",
             "-a",
             "-u",
             String.raw`C:\team one\config`,
         ]);
         assert.deepStrictEqual(invocation.args, [
             "--exec",
-            "env",
+            "/usr/bin/env",
             "PATH=/opt/my tools:/usr/local/bin:/usr/bin",
             "KUBECONFIG=/mnt/c/team one/config",
             "/opt/my tools/kubectl",
@@ -327,7 +424,7 @@ describe("Kubectl settings and executable resolution", () => {
         ]);
         assert.deepStrictEqual(invocation.pipeTo, {
             executable: "C:\\Windows\\System32\\wsl.exe",
-            args: ["--exec", "cat"],
+            args: ["--exec", "/bin/cat"],
         });
     });
 
@@ -354,7 +451,8 @@ describe("Kubectl settings and executable resolution", () => {
     it("uses the default WSL shell's PATH without placing tool names or arguments in its script", async () => {
         const execute = sinon.stub(kubectlProcessRunner, "execute").callsFake(async (probe) => ({
             code: 0,
-            stdout: probe.args[1] === "sh" ? "/home/user/custom/bin:/usr/bin\n" : "/home/user/custom/bin/kubectl\n",
+            stdout:
+                probe.args[1] === "/bin/sh" ? "/home/user/custom/bin:/usr/bin\n" : "/home/user/custom/bin/kubectl\n",
             stderr: "",
         }));
 
@@ -371,15 +469,15 @@ describe("Kubectl settings and executable resolution", () => {
 
         assert.deepStrictEqual(execute.firstCall.args[0].args, [
             "--exec",
-            "sh",
+            "/bin/sh",
             "-c",
-            "exec \"${SHELL:-/bin/sh}\" -c 'printenv PATH'",
+            "exec \"${SHELL:-/bin/sh}\" -c '/usr/bin/printenv PATH'",
         ]);
         assert.deepStrictEqual(execute.secondCall.args[0].args, [
             "--exec",
-            "env",
+            "/usr/bin/env",
             "PATH=/home/user/custom/bin:/usr/bin",
-            "which",
+            "/usr/bin/which",
             "kubectl",
         ]);
         assert.ok(invocation.args.includes("/home/user/custom/bin/kubectl"));
@@ -572,13 +670,13 @@ describe("Kubectl settings and executable resolution", () => {
             probes.push(invocation);
             const command = invocation.args[1];
             const stdout =
-                command === "uname"
+                command === "/usr/bin/uname"
                     ? "aarch64\n"
-                    : command === "sh"
+                    : command === "/bin/sh"
                       ? "/usr/bin\n"
-                      : command === "wslpath"
+                      : command === "/usr/bin/wslpath"
                         ? "/mnt/c/cache/kubectl\n"
-                        : command === "env"
+                        : command === "/usr/bin/env"
                           ? JSON.stringify({ serverVersion: { gitVersion: "v1.34.2" } })
                           : "";
             return { code: 0, stdout, stderr: "" };
@@ -602,6 +700,6 @@ describe("Kubectl settings and executable resolution", () => {
 
         assert.strictEqual(download.firstCall.args[1], "linux-arm64/v1.34.2");
         assert.ok(invocation.args.includes("/mnt/c/cache/kubectl"));
-        assert.ok(probes.some((probe) => probe.args.join(" ") === "--exec chmod 0755 /mnt/c/cache/kubectl"));
+        assert.ok(probes.some((probe) => probe.args.join(" ") === "--exec /bin/chmod 0755 /mnt/c/cache/kubectl"));
     });
 });

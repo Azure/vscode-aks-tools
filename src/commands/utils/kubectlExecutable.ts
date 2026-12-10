@@ -80,6 +80,7 @@ export async function resolveKubectlInvocation(
     args: string[],
     settings: KubectlSettings = getKubectlSettings(),
     monitor?: () => KubectlOutputMonitor,
+    localFileArgs: readonly number[] = [],
 ): Promise<KubectlInvocation> {
     const { env, cwd } = settings;
     const pathsApi = settings.platform === "win32" ? path.win32 : path.posix;
@@ -102,7 +103,13 @@ export async function resolveKubectlInvocation(
         }
         return result.stdout.trimEnd();
     };
-    const toGuestPath = async (file: string) => (file.startsWith("/") ? file : guest(["wslpath", "-a", "-u", file]));
+    const toGuestPath = async (file: string) => {
+        const translated = file.startsWith("/") ? file : await guest(["/usr/bin/wslpath", "-a", "-u", file]);
+        if (!path.posix.isAbsolute(translated)) {
+            throw new Error("WSL paths must be absolute.");
+        }
+        return translated;
+    };
 
     if (settings.useWsl) {
         const systemRoot = env.SystemRoot || env.SYSTEMROOT || env.windir;
@@ -112,13 +119,20 @@ export async function resolveKubectlInvocation(
         wsl = path.win32.join(systemRoot, "System32", "wsl.exe");
         configPath = await toGuestPath(kubeConfigFile);
         // Match legacy WSL PATH setup without passing any kubectl arguments to a shell.
-        guestPath = await guest(["sh", "-c", "exec \"${SHELL:-/bin/sh}\" -c 'printenv PATH'"]);
+        guestPath = (await guest(["/bin/sh", "-c", "exec \"${SHELL:-/bin/sh}\" -c '/usr/bin/printenv PATH'"]))
+            .split(":")
+            .filter((directory) => path.posix.isAbsolute(directory))
+            .join(":");
         for (const tool of settings.otherToolFiles ?? []) {
             if (path.posix.isAbsolute(tool) || path.win32.isAbsolute(tool)) {
-                guestPath = `${path.posix.dirname(await toGuestPath(tool))}:${guestPath}`;
+                guestPath = [path.posix.dirname(await toGuestPath(tool)), guestPath].filter(Boolean).join(":");
             }
         }
     }
+
+    const commandArgs = wsl
+        ? await Promise.all(args.map((arg, index) => (localFileArgs.includes(index) ? toGuestPath(arg) : arg)))
+        : args;
 
     const invocation = (file: string, command: string[]): KubectlInvocation => {
         const separator = command.indexOf("--");
@@ -129,15 +143,15 @@ export async function resolveKubectlInvocation(
                 executable: wsl,
                 args: [
                     "--exec",
-                    "env",
-                    `PATH=${path.posix.dirname(file)}:${guestPath}`,
+                    "/usr/bin/env",
+                    `PATH=${[path.posix.dirname(file), guestPath].filter(Boolean).join(":")}`,
                     `KUBECONFIG=${configPath}`,
                     file,
                     ...fullArgs,
                 ],
                 cwd,
                 env,
-                pipeTo: settings.snap ? { executable: wsl, args: ["--exec", "cat"] } : undefined,
+                pipeTo: settings.snap ? { executable: wsl, args: ["--exec", "/bin/cat"] } : undefined,
             };
         }
         let runEnv: NodeJS.ProcessEnv = { ...env, KUBECONFIG: configPath };
@@ -151,7 +165,7 @@ export async function resolveKubectlInvocation(
             args: fullArgs,
             cwd,
             env: kubectlEnv(file, runEnv, settings.platform),
-            pipeTo: settings.snap ? { executable: "cat", args: [] } : undefined,
+            pipeTo: settings.snap && settings.platform === "linux" ? { executable: "/bin/cat", args: [] } : undefined,
         };
     };
 
@@ -163,12 +177,15 @@ export async function resolveKubectlInvocation(
                 : undefined;
         if (!file) {
             try {
-                file = (await guest(["env", `PATH=${guestPath}`, "which", settings.file ?? "kubectl"])).split(
-                    /\r?\n/,
-                )[0];
+                file = (
+                    await guest(["/usr/bin/env", `PATH=${guestPath}`, "/usr/bin/which", settings.file ?? "kubectl"])
+                ).split(/\r?\n/)[0];
             } catch {
                 // Automatic version selection can bootstrap a missing kubectl.
             }
+        }
+        if (file && !path.posix.isAbsolute(file)) {
+            throw new Error("The WSL kubectl executable path must be absolute.");
         }
     } else {
         const configured = settings.file ? kubectlExecutablePath(settings.file, settings.platform) : undefined;
@@ -185,7 +202,7 @@ export async function resolveKubectlInvocation(
     }
     let arch: string = process.arch === "x64" ? "amd64" : process.arch;
     if (settings.inferVersion && wsl) {
-        const machine = await guest(["uname", "-m"]);
+        const machine = await guest(["/usr/bin/uname", "-m"]);
         arch = machine === "x86_64" ? "amd64" : machine === "aarch64" ? "arm64" : machine;
     }
     const downloadBinary = async (version: string) => {
@@ -194,7 +211,7 @@ export async function resolveKubectlInvocation(
             return downloaded;
         }
         const guestFile = await toGuestPath(downloaded);
-        await guest(["chmod", "0755", guestFile]);
+        await guest(["/bin/chmod", "0755", guestFile]);
         return guestFile;
     };
 
@@ -238,7 +255,7 @@ export async function resolveKubectlInvocation(
         }
     }
 
-    return invocation(file, args);
+    return invocation(file, commandArgs);
 }
 
 export function kubectlReleaseVersion(value: unknown): string {

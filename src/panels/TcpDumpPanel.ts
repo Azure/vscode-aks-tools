@@ -243,7 +243,13 @@ spec:
     hostPID: true`;
 
         const applyResult = await withOptionalTempFile(createPodYaml, "YAML", async (podSpecFile) => {
-            return await invokeKubectlCommandArgs(this.kubectl, this.kubeConfigFilePath, ["apply", "-f", podSpecFile]);
+            return await invokeKubectlCommandArgs(
+                this.kubectl,
+                this.kubeConfigFilePath,
+                ["apply", "-f", podSpecFile],
+                undefined,
+                { localFileArgs: [2] },
+            );
         });
 
         if (failed(applyResult)) {
@@ -463,7 +469,9 @@ spec:
             localCpPath,
             ...cpEOFAvoidanceFlag,
         ];
-        const output = await invokeKubectlCommandArgs(this.kubectl, this.kubeConfigFilePath, args);
+        const output = await invokeKubectlCommandArgs(this.kubectl, this.kubeConfigFilePath, args, undefined, {
+            localFileArgs: [4],
+        });
         if (failed(output)) {
             webview.postDownloadCaptureFileResponse({
                 node,

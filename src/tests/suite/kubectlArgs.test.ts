@@ -352,20 +352,31 @@ describe("describeKubectlCommand", () => {
 describe("createAuthPromptMonitor", () => {
     afterEach(() => sinon.restore());
 
-    it("shows a generic prompt and puts the device login line in the output panel", () => {
+    it("shows an incomplete device login prompt and subsequent code chunks without repeating notifications", () => {
         const warning = sinon.stub(vscode.window, "showWarningMessage");
-        const channel = { appendLine: sinon.spy(), show: sinon.spy() };
+        const channel = { append: sinon.spy(), show: sinon.spy() };
         sinon.stub(vscode.window, "createOutputChannel").returns(channel as unknown as vscode.LogOutputChannel);
         const line =
             "To sign in, use a web browser to open the page https://microsoft.com/devicelogin and enter the code ABC123.";
 
         const monitor = createAuthPromptMonitor();
-        monitor.onStderr(line.slice(0, 20));
-        monitor.onStderr(`${line.slice(20)}\n`);
+        const split = line.indexOf("devicelogin") + 3;
+        monitor.onStderr(line.slice(0, split));
+        sinon.assert.notCalled(channel.append);
+        monitor.onStderr(line.slice(split));
 
-        assert.ok(channel.appendLine.calledOnceWith(line));
+        assert.ok(channel.append.calledOnceWith(line));
         assert.ok(warning.calledOnce);
         assert.ok(!String(warning.firstCall.args[0]).includes("ABC123"), "stderr text must not be in the notification");
+        monitor.onStderr("\nEnter code ABC123");
+        monitor.onStderr(" to continue.\n");
+        assert.strictEqual(
+            channel.append.args.map(([text]) => text).join(""),
+            `${line}\nEnter code ABC123 to continue.\n`,
+        );
+        monitor.onStderr("Error: command diagnostics containing private-token\n");
+        assert.ok(!channel.append.args.some(([text]) => text.includes("private-token")));
+        sinon.assert.calledOnce(warning);
     });
 });
 

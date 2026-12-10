@@ -189,7 +189,10 @@ async function deployApplicationToCluster(
     // Execute the deployment command
     const result = await longRunning(
         `Deploying application to cluster: ${cluster.clusterName} in progress...`,
-        async () => invokeKubectlCommandArgs(kubectl, kubeConfigFile.filePath, ["apply", "-f", manifestPath]),
+        async () =>
+            invokeKubectlCommandArgs(kubectl, kubeConfigFile.filePath, ["apply", "-f", manifestPath], undefined, {
+                localFileArgs: [2],
+            }),
     );
 
     // Check for errors during the kubectl command execution

@@ -206,7 +206,13 @@ export async function deployModel(
 ): Promise<Errorable<KubectlV1.ShellResult>> {
     const tempFilePath = join(tmpdir(), `kaito-deployment-${Date.now()}.yaml`);
     writeFileSync(tempFilePath, yaml, "utf8");
-    const kubectlresult = await invokeKubectlCommandArgs(kubectl, kubeConfigFilePath, ["apply", "-f", tempFilePath]);
+    const kubectlresult = await invokeKubectlCommandArgs(
+        kubectl,
+        kubeConfigFilePath,
+        ["apply", "-f", tempFilePath],
+        undefined,
+        { localFileArgs: [2] },
+    );
     unlinkSync(tempFilePath);
     if (failed(kubectlresult)) {
         return { succeeded: false, error: kubectlresult.error };

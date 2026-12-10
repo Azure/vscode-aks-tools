@@ -284,6 +284,7 @@ export class AzureServiceOperatorDataProvider implements PanelDataProvider<"aso"
             this.kubeConfigFilePath,
             kubectlArgs,
             NonZeroExitCodeBehaviour.Succeed,
+            { localFileArgs: [2] },
         );
         if (failed(shellOutput)) {
             webview.postInstallOperatorSettingsResponse({

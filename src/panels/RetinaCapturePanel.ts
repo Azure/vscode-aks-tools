@@ -163,7 +163,9 @@ spec:
         const applyResult = await longRunning(l10n.t(`Deploying pod to capture {0} retina data.`, node), async () => {
             return await withOptionalTempFile(createPodYaml, "YAML", async (podSpecFile) => {
                 const args = ["apply", "-f", podSpecFile];
-                return await invokeKubectlCommandArgs(this.kubectl!, this.kubeConfigFilePath, args);
+                return await invokeKubectlCommandArgs(this.kubectl!, this.kubeConfigFilePath, args, undefined, {
+                    localFileArgs: [2],
+                });
             });
         });
 
@@ -210,7 +212,9 @@ spec:
                     captureHostFolderName,
                     ...cpEOFAvoidanceFlag,
                 ];
-                return await invokeKubectlCommandArgs(this.kubectl!, this.kubeConfigFilePath, args);
+                return await invokeKubectlCommandArgs(this.kubectl!, this.kubeConfigFilePath, args, undefined, {
+                    localFileArgs: [2],
+                });
             },
         );
 
