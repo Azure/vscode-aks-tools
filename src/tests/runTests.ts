@@ -22,13 +22,9 @@ async function main() {
         // lives in the tests (dispose the webview panel; assert synchronously), not in V8 heap or
         // Chromium flags -- raising --max-old-space-size only masked the leak by delaying GC.
         //
-        // Pin the VS Code test build to 1.130.0. VS Code 1.131.0 renamed the macOS app binary
-        // from "Visual Studio Code.app/Contents/MacOS/Electron" to ".../MacOS/Code", which the
-        // pinned @vscode/test-electron (^3.0.0) cannot resolve -- it hardcodes the old "Electron"
-        // path and fails on macOS with `spawn .../MacOS/Electron ENOENT`. Pinning keeps CI
-        // reproducible; unpin once @vscode/test-electron is upgraded to handle the new name.
+        // Test against the minimum VS Code version supported by the extension.
         await runTests({
-            version: "1.130.0",
+            version: "1.146.0",
             extensionDevelopmentPath,
             extensionTestsPath,
         });
