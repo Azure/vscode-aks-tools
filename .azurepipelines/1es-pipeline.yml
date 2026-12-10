@@ -9,6 +9,10 @@ resources:
           ref: refs/tags/release
 
 parameters:
+    - name: publish
+      displayName: Publish to Marketplace and create GitHub release
+      type: boolean
+      default: false
     - name: nodeVersion
       type: string
       default: 22.x
@@ -75,15 +79,19 @@ extends:
                               npm config get replace-registry-host
                           displayName: Verify npm registry configuration
 
-                        - script: npm run install:all
-                          displayName: Install npm dependencies
+                        - script: |
+                              set -euo pipefail
+                              npm ci --legacy-peer-deps
+                              npm ci --legacy-peer-deps --prefix webview-ui
+                              git diff --exit-code -- package.json package-lock.json webview-ui/package.json webview-ui/package-lock.json
+                          displayName: Restore locked extension and webview dependencies through public proxy
 
                         - script: npm run webpack
                           displayName: Run webpack
 
                         - script: |
                               set -e
-                              npx vsce package
+                              npm run package
                               VSIX_PATH=$(find . -type f -name "*.vsix" -print -quit)
                               if [ -z "$VSIX_PATH" ]; then
                                 echo "ERROR: No .vsix file found!" >&2
@@ -111,7 +119,7 @@ extends:
                               echo "Prepared manifest for signing"
                           displayName: "Prepare manifest for signing"
 
-                        - task: EsrpCodeSigning@5
+                        - task: EsrpCodeSigning@6
                           displayName: Sign extension manifest with ESRP
                           inputs:
                               ConnectedServiceName: "ESRP-AME-AZCU"
@@ -153,21 +161,14 @@ extends:
                               fi
                               az version
                           displayName: "Install Azure CLI"
+                          condition: and(succeeded(), ${{ eq(parameters.publish, true) }})
                           retryCountOnTaskFailure: 3
 
                         - task: AzureCLI@2
-                          displayName: "Get AzDO User ID"
-                          inputs:
-                              azureSubscription: AKS-VsCode-Release
-                              scriptType: pscore
-                              scriptLocation: inlineScript
-                              inlineScript: |
-                                  az rest -u https://app.vssps.visualstudio.com/_apis/profile/profiles/me --resource 499b84ac-1321-427f-aa17-267ca6975798
-
-                        - task: AzureCLI@2
                           displayName: "Publish VSIX to Marketplace"
+                          condition: and(succeeded(), ${{ eq(parameters.publish, true) }})
                           inputs:
-                              azureSubscription: AKS-VsCode-Release
+                              azureSubscription: VSCode-Marketplace-Publish
                               scriptType: bash
                               scriptLocation: inlineScript
                               inlineScript: |
@@ -182,6 +183,7 @@ extends:
 
                         - task: GithubRelease@1
                           displayName: "Create GitHub Release"
+                          condition: and(succeeded(), ${{ eq(parameters.publish, true) }})
                           inputs:
                               gitHubConnection: AKS-VsCode-Release-GH-SVC
                               repositoryName: Azure/vscode-aks-tools
