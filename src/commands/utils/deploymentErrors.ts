@@ -1,34 +1,26 @@
 import { getErrorMessage } from "./errorable";
 
-interface DeploymentErrorNode {
-    code?: string;
-    message?: string;
-    details?: DeploymentErrorNode[];
-}
-
-interface ArmErrorBody {
-    error?: DeploymentErrorNode;
-}
-
-export function getDeploymentErrorMessage(ex: unknown): string {
-    const root = getDeploymentErrorRoot(ex);
-    if (root) {
-        const leaves: string[] = [];
-        collectLeafMessages(root, leaves);
-        const unique = [...new Set(leaves)].filter((m) => m.length > 0);
-        if (unique.length > 0) {
-            return unique.join("\n");
+export function getDeploymentErrorMessage(ex: unknown, responseBody?: unknown): string {
+    const messages: string[] = [];
+    let hasReadableMessage = false;
+    for (const body of [...getDeploymentErrorBodies(ex), responseBody]) {
+        const root = getDeploymentErrorRoot(body);
+        if (!root) {
+            continue;
         }
-        const formatted = formatNode(root);
-        if (formatted.length > 0) {
-            return formatted;
+        hasReadableMessage = collectLeafMessages(root, messages) || hasReadableMessage;
+    }
+    if (!hasReadableMessage) {
+        const outerMessage = getOuterErrorMessage(ex);
+        if (outerMessage) {
+            messages.push(outerMessage);
         }
     }
-    return getErrorMessage(ex);
+    return messages.length > 0 ? [...new Set(messages)].join("\n") : getErrorMessage(ex);
 }
 
 export function getDeploymentErrorDetails(ex: unknown): string | undefined {
-    const body = getDeploymentErrorBody(ex);
+    const body = getDeploymentErrorBodies(ex).find((candidate) => getDeploymentErrorRoot(candidate) !== undefined);
     if (!body) {
         return undefined;
     }
@@ -39,41 +31,29 @@ export function getDeploymentErrorDetails(ex: unknown): string | undefined {
     }
 }
 
-function getDeploymentErrorRoot(ex: unknown): DeploymentErrorNode | undefined {
-    const body = getDeploymentErrorBody(ex);
-    if (body && typeof body.error === "object" && body.error !== null) {
-        return body.error;
-    }
-    return undefined;
-}
-
-function getDeploymentErrorBody(ex: unknown): ArmErrorBody | undefined {
-    if (typeof ex !== "object" || ex === null) {
+function getDeploymentErrorRoot(body: unknown): Record<string, unknown> | undefined {
+    if (!isRecord(body)) {
         return undefined;
     }
-    const details = (ex as { details?: unknown }).details;
-    if (isArmErrorBody(details)) {
-        return details;
+    if (isRecord(body.error)) {
+        return body.error;
     }
-    const response = (ex as { response?: unknown }).response;
-    if (typeof response === "object" && response !== null) {
-        const parsedBody = (response as { parsedBody?: unknown }).parsedBody;
-        if (isArmErrorBody(parsedBody)) {
-            return parsedBody;
-        }
-        const bodyAsText = (response as { bodyAsText?: unknown }).bodyAsText;
-        if (typeof bodyAsText === "string" && bodyAsText.length > 0) {
-            const parsed = tryParseJson(bodyAsText);
-            if (isArmErrorBody(parsed)) {
-                return parsed;
-            }
-        }
+    if (isRecord(body.properties) && isRecord(body.properties.error)) {
+        return body.properties.error;
     }
     return undefined;
 }
 
-function isArmErrorBody(value: unknown): value is ArmErrorBody {
-    return typeof value === "object" && value !== null && "error" in value;
+function getDeploymentErrorBodies(ex: unknown): unknown[] {
+    if (!isRecord(ex)) {
+        return [];
+    }
+    const response = isRecord(ex.response) ? ex.response : undefined;
+    return [
+        ex.details,
+        response?.parsedBody,
+        typeof response?.bodyAsText === "string" ? tryParseJson(response.bodyAsText) : undefined,
+    ];
 }
 
 function tryParseJson(text: string): unknown {
@@ -84,18 +64,38 @@ function tryParseJson(text: string): unknown {
     }
 }
 
-function collectLeafMessages(node: DeploymentErrorNode, acc: string[]): void {
-    const children = Array.isArray(node.details) ? node.details : [];
-    if (children.length > 0) {
-        for (const child of children) {
-            collectLeafMessages(child, acc);
-        }
-        return;
+function collectLeafMessages(node: Record<string, unknown>, acc: string[]): boolean {
+    const children = Array.isArray(node.details) ? node.details.filter(isRecord) : [];
+    let hasChildMessage = false;
+    for (const child of children) {
+        const hasMessage = collectLeafMessages(child, acc);
+        hasChildMessage = hasMessage || hasChildMessage;
     }
-    acc.push(formatNode(node));
+    if (hasChildMessage) {
+        return true;
+    }
+    const message = formatNode(node);
+    if (message) {
+        acc.push(message);
+    }
+    return typeof node.message === "string" && node.message.trim().length > 0;
 }
 
-function formatNode(node: DeploymentErrorNode): string {
+function getOuterErrorMessage(ex: unknown): string {
+    if (typeof ex === "string") {
+        return ex.trim();
+    }
+    if (isRecord(ex) && typeof ex.message === "string") {
+        return ex.message.trim();
+    }
+    return "";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function formatNode(node: Record<string, unknown>): string {
     const code = typeof node.code === "string" ? node.code.trim() : "";
     const message = typeof node.message === "string" ? node.message.trim() : "";
     if (code.length > 0 && message.length > 0) {

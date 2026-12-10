@@ -7,6 +7,7 @@ import * as l10n from "@vscode/l10n";
 
 export interface CreateClusterPresetInputProps {
     onPresetSelected: (presetSelected: PresetType) => void;
+    portalCreateUrl: string;
 }
 
 export function CreateClusterPresetInput(props: CreateClusterPresetInputProps) {
@@ -34,7 +35,10 @@ export function CreateClusterPresetInput(props: CreateClusterPresetInputProps) {
                         "For more customized Azure Kubernetes Service (AKS) cluster setup, visit the Azure Portal by",
                     )}
                     &nbsp;
-                    <a href="https://portal.azure.com/#create/Microsoft.AKS">{l10n.t("clicking here")}</a>.
+                    <a href={props.portalCreateUrl} target="_blank" rel="noopener noreferrer">
+                        {l10n.t("clicking here")}
+                    </a>
+                    .
                 </div>
                 <div style={{ display: "flex" }}>
                     <div

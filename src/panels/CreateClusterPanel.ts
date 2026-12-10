@@ -1,12 +1,12 @@
 import { ContainerServiceClient, KubernetesVersion } from "@azure/arm-containerservice";
 import { ResourceGroup as ARMResourceGroup, ResourceManagementClient } from "@azure/arm-resources";
-import { RestError } from "@azure/storage-blob";
 import { Uri, commands, window } from "vscode";
 import { getEnvironment } from "../auth/azureAuth";
 import { AzureAuthenticationSession, ReadyAzureSessionProvider } from "../auth/types";
 import { getAksClient, getResourceManagementClient } from "../commands/utils/arm";
-import { getDeploymentPortalUrl, getPortalResourceUrl } from "../commands/utils/env";
+import { getDeploymentPortalUrl, getPortalResourceUrl, getPortalCreateUrl } from "../commands/utils/env";
 import { failed, getErrorMessage } from "../commands/utils/errorable";
+import { getDeploymentErrorMessage } from "../commands/utils/deploymentErrors";
 import { getResourceGroups } from "../commands/utils/resourceGroups";
 import { MessageHandler, MessageSink } from "../webview-contract/messaging";
 import {
@@ -64,6 +64,7 @@ export class CreateClusterDataProvider implements PanelDataProvider<"createClust
         return {
             subscriptionId: this.subscriptionId,
             subscriptionName: this.subscriptionName,
+            portalCreateUrl: getPortalCreateUrl(getEnvironment(), "create/microsoft.aks"),
         };
     }
 
@@ -78,8 +79,14 @@ export class CreateClusterDataProvider implements PanelDataProvider<"createClust
 
     getMessageHandler(webview: MessageSink<ToWebViewMsgDef>): MessageHandler<ToVsCodeMsgDef> {
         return {
-            getLocationsRequest: () => this.handleGetLocationsRequest(webview),
-            getResourceGroupsRequest: () => this.handleGetResourceGroupsRequest(webview),
+            getLocationsRequest: () =>
+                this.handleInitializationRequest(webview, l10n.t("Retrieving locations"), () =>
+                    this.handleGetLocationsRequest(webview),
+                ),
+            getResourceGroupsRequest: () =>
+                this.handleInitializationRequest(webview, l10n.t("Retrieving resource groups"), () =>
+                    this.handleGetResourceGroupsRequest(webview),
+                ),
             createClusterRequest: (args) =>
                 this.handleCreateClusterRequest(
                     args.isNewResourceGroup,
@@ -124,23 +131,36 @@ export class CreateClusterDataProvider implements PanelDataProvider<"createClust
         }
     }
 
+    private async handleInitializationRequest(
+        webview: MessageSink<ToWebViewMsgDef>,
+        operationDescription: string,
+        load: () => Promise<void>,
+    ) {
+        try {
+            await load();
+        } catch (ex) {
+            webview.postProgressUpdate({
+                event: ProgressEventType.Failed,
+                operationDescription,
+                errorMessage: describeError(ex),
+                deploymentPortalUrl: null,
+                createdCluster: null,
+            });
+        }
+    }
+
     private async handleGetLocationsRequest(webview: MessageSink<ToWebViewMsgDef>) {
         const provider = await this.resourceManagementClient.providers.get("Microsoft.ContainerService");
-        const resourceTypes = provider.resourceTypes?.filter((t) => t.resourceType === "managedClusters");
-        if (!resourceTypes || resourceTypes.length > 1) {
-            window.showErrorMessage(
-                l10n.t(
-                    "Unexpected number of managedClusters resource types for provider ({0}).",
-                    resourceTypes?.length || 0,
-                ),
+        const resourceTypes = provider.resourceTypes?.filter((t) => t.resourceType === "managedClusters") || [];
+        if (resourceTypes.length !== 1) {
+            throw new Error(
+                l10n.t("Unexpected number of managedClusters resource types for provider ({0}).", resourceTypes.length),
             );
-            return;
         }
 
         const resourceType = resourceTypes[0];
         if (!resourceType.locations || resourceType.locations.length === 0) {
-            window.showErrorMessage(l10n.t("No locations for managedClusters resource type."));
-            return;
+            throw new Error(l10n.t("No locations for managedClusters resource type."));
         }
 
         webview.postGetLocationsResponse({ locations: resourceType.locations });
@@ -149,14 +169,7 @@ export class CreateClusterDataProvider implements PanelDataProvider<"createClust
     private async handleGetResourceGroupsRequest(webview: MessageSink<ToWebViewMsgDef>) {
         const groups = await getResourceGroups(this.sessionProvider, this.subscriptionId);
         if (failed(groups)) {
-            webview.postProgressUpdate({
-                event: ProgressEventType.Failed,
-                operationDescription: l10n.t("Retrieving resource groups"),
-                errorMessage: groups.error,
-                deploymentPortalUrl: null,
-                createdCluster: null,
-            });
-            return;
+            throw new Error(groups.error);
         }
 
         const usableGroups = groups.result
@@ -184,10 +197,12 @@ export class CreateClusterDataProvider implements PanelDataProvider<"createClust
                 name: groupName,
                 location,
             };
-            await createResourceGroup(group, webview, this.resourceManagementClient);
+            if (!(await createResourceGroup(group, webview, this.resourceManagementClient))) {
+                return;
+            }
         }
 
-        await createCluster(
+        const created = await createCluster(
             this.sessionProvider,
             this.subscriptionId,
             groupName,
@@ -199,16 +214,21 @@ export class CreateClusterDataProvider implements PanelDataProvider<"createClust
             this.resourceManagementClient,
             this.commandId,
         );
+        if (!created) {
+            return;
+        }
 
-        // Get the selected clusters from the configuration
-        const filteredClusters = getFilteredClusters();
-
-        if (filteredClusters.length === 0) {
-            // if there is no filter set, simply refresh the tree
-            this.refreshTree();
-        } else {
-            // if there is a filter set, add the cluster to the filter
-            await addItemToClusterFilter(this.subscriptionName, this.subscriptionId, name, this.sessionProvider);
+        try {
+            const filteredClusters = getFilteredClusters();
+            if (filteredClusters.length === 0) {
+                this.refreshTree();
+            } else {
+                await addItemToClusterFilter(this.subscriptionName, this.subscriptionId, name, this.sessionProvider);
+            }
+        } catch (ex) {
+            window.showWarningMessage(
+                l10n.t("The cluster was created, but the cluster list couldn't be updated: {0}", describeError(ex)),
+            );
         }
     }
 }
@@ -236,14 +256,16 @@ async function createResourceGroup(
 
     try {
         await resourceManagementClient.resourceGroups.createOrUpdate(group.name, group);
+        return true;
     } catch (ex) {
         webview.postProgressUpdate({
             event: ProgressEventType.Failed,
             operationDescription,
-            errorMessage: getErrorMessage(ex),
+            errorMessage: describeError(ex),
             deploymentPortalUrl: null,
             createdCluster: null,
         });
+        return false;
     }
 }
 
@@ -258,99 +280,122 @@ async function createCluster(
     containerServiceClient: ContainerServiceClient,
     resourceManagementClient: ResourceManagementClient,
     commandId: string,
-) {
+): Promise<boolean> {
     const operationDescription = l10n.t(`Creating cluster {0}`, name);
     webview.postProgressUpdate({
         event: ProgressEventType.InProgress,
-        operationDescription,
+        operationDescription: l10n.t("Checking available Kubernetes versions"),
         errorMessage: null,
         deploymentPortalUrl: null,
         createdCluster: null,
     });
 
-    // kubernetes version is required to create a cluster via deployments
-    const kubernetesVersionsResult = await containerServiceClient.managedClusters.listKubernetesVersions(location);
-    const kubernetesVersions = kubernetesVersionsResult.values || [];
-    const hasDefaultVersion = kubernetesVersions.some(isDefaultK8sVersion);
-    const [kubernetesVersion] = hasDefaultVersion ? kubernetesVersions.filter(isDefaultK8sVersion) : kubernetesVersions;
-    if (!kubernetesVersion?.version) {
-        window.showErrorMessage(l10n.t(`No Kubernetes versions available for location {0}`, location));
-        webview.postProgressUpdate({
-            event: ProgressEventType.Failed,
-            operationDescription,
-            errorMessage: l10n.t("No Kubernetes versions available for location"),
-            deploymentPortalUrl: null,
-            createdCluster: null,
-        });
-        return;
-    }
-
-    const session = await sessionProvider.getAuthSession();
-    if (failed(session)) {
-        window.showErrorMessage(l10n.t(`Error getting authentication session: {0}`, session.error));
-        webview.postProgressUpdate({
-            event: ProgressEventType.Failed,
-            operationDescription,
-            errorMessage: session.error,
-            deploymentPortalUrl: null,
-            createdCluster: null,
-        });
-        return;
-    }
-
-    // if automatic preset, we need role assignments for the cluster RBAC admin role which requires service principal id
-    let servicePrincipalId = "";
-    if (preset === PresetType.Automatic) {
-        servicePrincipalId = getServicePrincipalId(session.result);
-        if (!servicePrincipalId) {
-            window.showErrorMessage(l10n.t("No service principal id available for logged in user."));
+    let deploymentPortalUrl: string | null = null;
+    let deploymentSubmitted = false;
+    let submissionResponseBody: unknown;
+    try {
+        // kubernetes version is required to create a cluster via deployments
+        const kubernetesVersionsResult = await containerServiceClient.managedClusters.listKubernetesVersions(location);
+        const kubernetesVersions = kubernetesVersionsResult.values || [];
+        const hasDefaultVersion = kubernetesVersions.some(isDefaultK8sVersion);
+        const [kubernetesVersion] = hasDefaultVersion
+            ? kubernetesVersions.filter(isDefaultK8sVersion)
+            : kubernetesVersions;
+        if (!kubernetesVersion?.version) {
+            window.showErrorMessage(l10n.t(`No Kubernetes versions available for location {0}`, location));
             webview.postProgressUpdate({
                 event: ProgressEventType.Failed,
                 operationDescription,
-                errorMessage: l10n.t("No service principal id available for logged in user."),
+                errorMessage: l10n.t("No Kubernetes versions available for location"),
                 deploymentPortalUrl: null,
                 createdCluster: null,
             });
-            return;
+            return false;
         }
-    }
 
-    const clusterSpec: ClusterSpec = {
-        location,
-        name,
-        resourceGroupName: groupName,
-        subscriptionId: subscriptionId,
-        kubernetesVersion: kubernetesVersion.version,
-        username: session.result.account.label, // Account label seems to be email address
-        servicePrincipalId: servicePrincipalId,
-    };
+        webview.postProgressUpdate({
+            event: ProgressEventType.InProgress,
+            operationDescription: l10n.t("Getting authentication session"),
+            errorMessage: null,
+            deploymentPortalUrl: null,
+            createdCluster: null,
+        });
+        const session = await sessionProvider.getAuthSession();
+        if (failed(session)) {
+            window.showErrorMessage(l10n.t(`Error getting authentication session: {0}`, session.error));
+            webview.postProgressUpdate({
+                event: ProgressEventType.Failed,
+                operationDescription,
+                errorMessage: session.error,
+                deploymentPortalUrl: null,
+                createdCluster: null,
+            });
+            return false;
+        }
 
-    // Create a unique deployment name.
-    const deploymentName = `${name}-${Math.random().toString(36).substring(5)}`;
-    const deploymentSpec = new ClusterDeploymentBuilder()
-        .buildCommonParameters(clusterSpec, preset)
-        .buildTemplate(preset)
-        .getDeployment();
+        // if automatic preset, we need role assignments for the cluster RBAC admin role which requires service principal id
+        let servicePrincipalId = "";
+        if (preset === PresetType.Automatic) {
+            servicePrincipalId = getServicePrincipalId(session.result);
+            if (!servicePrincipalId) {
+                window.showErrorMessage(l10n.t("No service principal id available for logged in user."));
+                webview.postProgressUpdate({
+                    event: ProgressEventType.Failed,
+                    operationDescription,
+                    errorMessage: l10n.t("No service principal id available for logged in user."),
+                    deploymentPortalUrl: null,
+                    createdCluster: null,
+                });
+                return false;
+            }
+        }
 
-    const environment = getEnvironment();
+        const clusterSpec: ClusterSpec = {
+            location,
+            name,
+            resourceGroupName: groupName,
+            subscriptionId: subscriptionId,
+            kubernetesVersion: kubernetesVersion.version,
+            username: session.result.account.label, // Account label seems to be email address
+            servicePrincipalId: servicePrincipalId,
+        };
 
-    // event name for telemetry reporter
-    const eventName = commandId === "aks.createCluster" ? "command" : "aks.ghcp";
+        // Create a unique deployment name.
+        const deploymentName = `${name}-${Math.random().toString(36).substring(5)}`;
+        const deploymentSpec = new ClusterDeploymentBuilder()
+            .buildCommonParameters(clusterSpec, preset)
+            .buildTemplate(preset)
+            .getDeployment();
 
-    let deploymentPortalUrl: string | null = null;
-    try {
-        // Create deployment using the generic resources API with deployment resource type
+        const environment = getEnvironment();
+
+        // event name for telemetry reporter
+        const eventName = commandId === "aks.createCluster" ? "command" : "aks.ghcp";
+
         const deploymentResourceId = `/subscriptions/${subscriptionId}/resourceGroups/${groupName}/providers/Microsoft.Resources/deployments/${deploymentName}`;
+        webview.postProgressUpdate({
+            event: ProgressEventType.InProgress,
+            operationDescription: l10n.t("Submitting cluster deployment to Azure"),
+            errorMessage: null,
+            deploymentPortalUrl: null,
+            createdCluster: null,
+        });
 
+        // Create deployment using the generic resources API with deployment resource type
         const poller = await resourceManagementClient.resources.beginCreateOrUpdateById(
             deploymentResourceId,
             "2021-04-01", // API version for Microsoft.Resources/deployments
             {
                 properties: deploymentSpec.properties,
             },
+            {
+                onResponse: (response) => {
+                    submissionResponseBody = response.parsedBody;
+                },
+            },
         );
-        const deploymentArmId = `/subscriptions/${subscriptionId}/resourcegroups/${groupName}/providers/Microsoft.Resources/deployments/${deploymentName}`;
-        deploymentPortalUrl = getDeploymentPortalUrl(environment, deploymentArmId);
+        deploymentSubmitted = true;
+        deploymentPortalUrl = getDeploymentPortalUrl(environment, deploymentResourceId);
         webview.postProgressUpdate({
             event: ProgressEventType.InProgress,
             operationDescription,
@@ -370,8 +415,8 @@ async function createCluster(
             });
         } else if (state.status === "failed") {
             reporter.sendTelemetryEvent(eventName, { command: commandId, clusterCreationSuccess: "false" });
-            const errorMessage = describeError(state.error);
-            window.showErrorMessage(l10n.t(`Error creating AKS cluster {0}: {1}`, name, errorMessage));
+            const initialError = getDeploymentErrorMessage(state.error ?? "", submissionResponseBody).trim();
+            let errorMessage = initialError || describeError(state.error);
             webview.postProgressUpdate({
                 event: ProgressEventType.Failed,
                 operationDescription,
@@ -379,7 +424,35 @@ async function createCluster(
                 deploymentPortalUrl,
                 createdCluster: null,
             });
-        } else {
+            try {
+                // Reads nested errors omitted by the poller.
+                const deployment = await resourceManagementClient.resources.getById(deploymentResourceId, "2021-04-01");
+                const deploymentError = getDeploymentErrorMessage("", deployment).trim();
+                if (deploymentError) {
+                    const merged = initialError
+                        ? [...new Set([...initialError.split("\n"), ...deploymentError.split("\n")])].join("\n")
+                        : deploymentError;
+                    if (merged !== errorMessage) {
+                        errorMessage = merged;
+                        webview.postProgressUpdate({
+                            event: ProgressEventType.Failed,
+                            operationDescription,
+                            errorMessage,
+                            deploymentPortalUrl,
+                            createdCluster: null,
+                        });
+                    }
+                }
+            } catch (ex) {
+                window.showWarningMessage(
+                    l10n.t(
+                        "The deployment failed, but its error details couldn't be retrieved: {0}",
+                        describeError(ex),
+                    ),
+                );
+            }
+            window.showErrorMessage(l10n.t(`Error creating AKS cluster {0}: {1}`, name, errorMessage));
+        } else if (state.status === "succeeded") {
             reporter.sendTelemetryEvent(eventName, { command: commandId, clusterCreationSuccess: "true" });
             window.showInformationMessage(l10n.t(`Successfully created AKS cluster {0}.`, name));
             const armId = `/subscriptions/${subscriptionId}/resourceGroups/${groupName}/providers/Microsoft.ContainerService/managedClusters/${name}`;
@@ -392,10 +465,13 @@ async function createCluster(
                     portalUrl: getPortalResourceUrl(environment, armId),
                 },
             });
+            return true;
+        } else {
+            throw new Error(l10n.t("Unexpected deployment status: {0}", state.status));
         }
     } catch (ex) {
-        const errorMessage = describeError(ex);
-        if (deploymentPortalUrl) {
+        const errorMessage = describeError(ex, submissionResponseBody);
+        if (deploymentSubmitted) {
             // The deployment was submitted but its status couldn't be read, so it may still succeed.
             window.showWarningMessage(
                 l10n.t(`Couldn't get the status of AKS cluster {0}. Check the deployment in the Azure portal.`, name),
@@ -407,7 +483,7 @@ async function createCluster(
                 deploymentPortalUrl,
                 createdCluster: null,
             });
-            return;
+            return false;
         }
 
         window.showErrorMessage(l10n.t(`Error creating AKS cluster {0}: {1}`, name, errorMessage));
@@ -415,10 +491,11 @@ async function createCluster(
             event: ProgressEventType.Failed,
             operationDescription,
             errorMessage,
-            deploymentPortalUrl: null,
+            deploymentPortalUrl,
             createdCluster: null,
         });
     }
+    return false;
 }
 
 const statusRetryCount = 3;
@@ -450,57 +527,16 @@ async function waitForDeployment(poller: DeploymentPoller) {
 }
 
 // Returns a readable error message, with a fallback when the message is empty.
-function describeError(ex: unknown): string {
-    if (ex === undefined || ex === null) {
-        return l10n.t("No error details were returned.");
-    }
-
-    const message = isInvalidTemplateDeploymentError(ex) ? getInvalidTemplateErrorMessage(ex) : getErrorMessage(ex);
+function describeError(ex: unknown, responseBody?: unknown): string {
+    const message = getDeploymentErrorMessage(ex ?? "", responseBody);
     if (message.trim()) {
         return message;
     }
 
-    const code = (ex as { code?: unknown }).code;
+    const code = typeof ex === "object" && ex !== null && "code" in ex ? ex.code : undefined;
     return code
         ? l10n.t("No error details were returned (error code: {0}).", String(code))
         : l10n.t("No error details were returned.");
-}
-
-function getInvalidTemplateErrorMessage(ex: InvalidTemplateDeploymentRestError): string {
-    const innerDetails = ex.details.error?.details || [];
-    if (innerDetails.length > 0) {
-        const details = innerDetails.map((d) => `${d.code}: ${d.message}`).join("\n");
-        return `Invalid template:\n${details}`;
-    }
-
-    const innerError = ex.details.error?.message || "";
-    if (innerError) {
-        return `Invalid template:\n${innerError}`;
-    }
-
-    const message = getErrorMessage(ex);
-    return message.trim() ? `Invalid template: ${message}` : "";
-}
-
-type InvalidTemplateDeploymentRestError = RestError & {
-    details: {
-        error?: {
-            code: "InvalidTemplateDeployment";
-            message?: string;
-            details?: {
-                code?: string;
-                message?: string;
-            }[];
-        };
-    };
-};
-
-function isInvalidTemplateDeploymentError(ex: unknown): ex is InvalidTemplateDeploymentRestError {
-    return isRestError(ex) && ex.code === "InvalidTemplateDeployment";
-}
-
-function isRestError(ex: unknown): ex is RestError {
-    return typeof ex === "object" && ex !== null && ex.constructor.name === "RestError";
 }
 
 function isDefaultK8sVersion(version: KubernetesVersion): boolean {
