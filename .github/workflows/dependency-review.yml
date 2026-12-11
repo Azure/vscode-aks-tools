@@ -27,3 +27,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 'Dependency Review'
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-scopes: runtime, development, unknown
+          fail-on-severity: low
+          retry-on-snapshot-warnings: true
+          retry-on-snapshot-warnings-timeout: 120
+          warn-only: false
+
+      # The action retries snapshot warnings but does not fail after timeout.
+      - name: Reject incomplete dependency snapshots
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          headers="$(mktemp)"
+          trap 'rm -f "$headers"' EXIT
+          gh api --include --silent \
+            --header "Accept: application/vnd.github+json" \
+            "/repos/${GITHUB_REPOSITORY}/dependency-graph/compare/${BASE_SHA}...${HEAD_SHA}" \
+            > "$headers"
+          warnings="$(awk -F ': ' 'tolower($1) == "x-github-dependency-graph-snapshot-warnings" { sub(/\r$/, "", $2); print $2 }' "$headers")"
+          if [ -n "$warnings" ]; then
+            echo "Dependency graph snapshot warnings: $warnings" >&2
+            exit 1
+          fi
+          if awk 'BEGIN { found = 0 } tolower($0) ~ /^link: .*rel="next"/ { found = 1 } END { exit !found }' "$headers"; then
+            echo "Dependency Review response was paginated; refusing an incomplete result." >&2
+            exit 1
+          fi
+        shell: bash
