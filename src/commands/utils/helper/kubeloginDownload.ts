@@ -22,7 +22,7 @@ export async function getKubeloginBinaryPath(): Promise<Errorable<string>> {
     }
 
     const archiveFilename = getArchiveFilename();
-    const downloadUrl = `https://github.com/Azure/kubelogin/releases/download/${releaseTag}/${archiveFilename}`;
+    const downloadUrl = `https://github.com/Azure/kubelogin/releases/download/${encodeURIComponent(releaseTag)}/${archiveFilename}`;
     const pathToBinaryInArchive = getPathToBinaryInArchive();
     const binaryFilename = path.basename(pathToBinaryInArchive);
 

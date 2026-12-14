@@ -25,7 +25,7 @@ export async function getRetinaBinaryPath(): Promise<Errorable<string>> {
     }
     const archiveFilename = getArchiveFilename(releaseTag);
 
-    const downloadUrl = `https://github.com/microsoft/retina/releases/download/${releaseTag}/${archiveFilename}`;
+    const downloadUrl = `https://github.com/microsoft/retina/releases/download/${encodeURIComponent(releaseTag)}/${archiveFilename}`;
     const pathToBinaryInArchive = getPathToBinaryInArchive();
 
     // The plugin requires an '.exe' extension on Windows, but it doesn't have that in the archive

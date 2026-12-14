@@ -21,7 +21,7 @@ export async function getKubectlGadgetBinaryPath(): Promise<Errorable<string>> {
     }
 
     const archiveFilename = getArchiveFilename(releaseTag);
-    const downloadUrl = `https://github.com/inspektor-gadget/inspektor-gadget/releases/download/${releaseTag}/${archiveFilename}`;
+    const downloadUrl = `https://github.com/inspektor-gadget/inspektor-gadget/releases/download/${encodeURIComponent(releaseTag)}/${archiveFilename}`;
     const pathToBinaryInArchive = getBinaryFilename();
 
     // The plugin requires an '.exe' extension on Windows, but it doesn't have that in the archive

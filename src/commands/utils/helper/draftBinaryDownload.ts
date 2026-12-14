@@ -25,7 +25,7 @@ export async function getDraftBinaryPath(): Promise<Errorable<string>> {
     }
 
     const downloadFileName = getDownloadFileName();
-    const downloadUrl = `https://github.com/Azure/draft/releases/download/${releaseTag}/${downloadFileName}`;
+    const downloadUrl = `https://github.com/Azure/draft/releases/download/${encodeURIComponent(releaseTag)}/${downloadFileName}`;
     const executableFileName = getExecutableFileName();
 
     return await getToolBinaryPath("draft", releaseTag, executableFileName, { downloadUrl, isCompressed: false });

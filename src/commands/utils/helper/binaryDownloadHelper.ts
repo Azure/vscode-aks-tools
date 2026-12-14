@@ -10,6 +10,7 @@ import * as tar from "tar-v8";
 import * as yauzl from "yauzl";
 import { createGunzip } from "zlib";
 import { longRunning } from "../host";
+import { validateToolDownload } from "./toolDownloadSecurity";
 
 const maximumTarEntries = 10_000;
 const maximumTarContentBytes = 512 * 1024 * 1024;
@@ -253,6 +254,10 @@ export async function getToolBinaryPath(
     binaryFilename: string,
     downloadSpec: DownloadSpec,
 ): Promise<Errorable<string>> {
+    const validation = validateToolDownload(toolName, version, downloadSpec.downloadUrl);
+    if (failed(validation)) {
+        return validation;
+    }
     const binaryFolder = getToolBinaryFolder(toolName, version);
     const binaryFilePath = path.join(binaryFolder, binaryFilename);
 

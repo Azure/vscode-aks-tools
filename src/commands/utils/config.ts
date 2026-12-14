@@ -3,6 +3,7 @@ import { failed, Errorable } from "./errorable";
 import { CommandCategory, PresetCommand } from "../../webview-contract/webviewDefinitions/kubectl";
 import { isObject } from "./runtimeTypes";
 import { Environment, EnvironmentParameters } from "@azure/ms-rest-azure-env";
+import { validateReleaseTag } from "./helper/toolDownloadSecurity";
 
 export function getConfiguredAzureEnv(): Environment {
     // See:
@@ -259,15 +260,13 @@ export function getMCPServerConfig(): Errorable<{ releaseTag: string }> {
 }
 
 function getConfigValue(config: vscode.WorkspaceConfiguration, key: string): Errorable<string> {
-    const value = config.get(key);
+    // Executable selection must never use workspace or workspace-folder overrides, even in trusted workspaces.
+    const setting = config.inspect<unknown>(key);
+    const value = setting?.globalValue !== undefined ? setting.globalValue : setting?.defaultValue;
     if (value === undefined) {
         return { succeeded: false, error: `${key} not defined.` };
     }
-    const result = value as string;
-    if (result === undefined) {
-        return { succeeded: false, error: `${key} value has type: ${typeof value}; expected string.` };
-    }
-    return { succeeded: true, result: result };
+    return validateReleaseTag(value);
 }
 
 export function getKubectlCustomCommands(): PresetCommand[] {

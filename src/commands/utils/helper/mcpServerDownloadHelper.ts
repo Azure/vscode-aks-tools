@@ -23,7 +23,7 @@ export async function getAKSMCPServerBinaryPath(): Promise<Errorable<string>> {
     // https://github.com/Azure/aks-mcp/releases/tag/v0.0.1
     // https://github.com/Azure/aks-mcp/releases/download/v0.0.1/aks-mcp-darwin-arm64
     const archiveFilename = getArchiveFilename();
-    const downloadUrl = `https://github.com/Azure/aks-mcp/releases/download/${releaseTag}/${archiveFilename}`;
+    const downloadUrl = `https://github.com/Azure/aks-mcp/releases/download/${encodeURIComponent(releaseTag)}/${archiveFilename}`;
     const pathToBinaryInArchive = getPathToBinaryInArchive();
     const binaryFilename = path.basename(pathToBinaryInArchive);
 

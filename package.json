@@ -12,7 +12,14 @@
     },
     "capabilities": {
         "untrustedWorkspaces": {
-            "supported": true
+            "supported": true,
+            "restrictedConfigurations": [
+                "aks.drafttool.releaseTag",
+                "aks.retinatool.releaseTag",
+                "azure.kubelogin.releaseTag",
+                "azure.kubectlgadget.releaseTag",
+                "aks.aksmcpserver.releaseTag"
+            ]
         },
         "virtualWorkspaces": true
     },
@@ -105,12 +112,14 @@
                     }
                 },
                 "azure.kubelogin.releaseTag": {
+                    "scope": "machine",
                     "type": "string",
                     "default": "v0.2.19",
                     "title": "Kubelogin repository release tag",
                     "description": "Release tag for the stable kubelogin tool release. This value is also substituted into generated GitHub Actions workflows for the azure/use-kubelogin action's kubelogin-version input."
                 },
                 "azure.kubectlgadget.releaseTag": {
+                    "scope": "machine",
                     "type": "string",
                     "default": "v0.53.2",
                     "title": "Kubectl-gadget repository release tag",
@@ -138,12 +147,14 @@
                     "description": "All the custom kubectl commands"
                 },
                 "aks.drafttool.releaseTag": {
+                    "scope": "machine",
                     "type": "string",
                     "default": "v0.17.14",
                     "title": "Draft repository release tag",
                     "description": "Release tag for the stable Draft tool release."
                 },
                 "aks.retinatool.releaseTag": {
+                    "scope": "machine",
                     "type": "string",
                     "default": "v1.2.2",
                     "title": "Retina repository release tag",
@@ -200,6 +211,7 @@
                     "description": "Set to true to enable the Kickstart agent for AI-guided AKS Automatic deployment onboarding. (Preview feature)"
                 },
                 "aks.aksmcpserver.releaseTag": {
+                    "scope": "machine",
                     "type": "string",
                     "default": "v0.0.19",
                     "title": "AKS MCP Server repository release tag",
