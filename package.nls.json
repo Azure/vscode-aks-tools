@@ -84,5 +84,6 @@
   "AKS: Apply Argo CD Application to Cluster": "AKS: Apply Argo CD Application to Cluster",
   "AKS: Argo CD Post-Deploy Actions": "AKS: Argo CD Post-Deploy Actions",
   "Switch to Classic Menu": "Switch to Classic Menu",
-  "Switch to Grouped Menu": "Switch to Grouped Menu"
+  "Switch to Grouped Menu": "Switch to Grouped Menu",
+  "Workspace-defined tool versions are disabled in Restricted Mode because downloaded tools are executed on the local machine.": "Workspace-defined tool versions are disabled in Restricted Mode because downloaded tools are executed on the local machine."
 }

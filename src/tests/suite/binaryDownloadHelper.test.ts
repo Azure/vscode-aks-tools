@@ -1,10 +1,78 @@
 import * as assert from "assert";
+import fsSync from "fs";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import * as sinon from "sinon";
 import { create, WriteEntry } from "tar-v8";
 import { gzipSync } from "zlib";
-import { extractFileFromTarball } from "../../commands/utils/helper/binaryDownloadHelper";
+import metadata from "../../../package.json";
+import * as download from "../../commands/utils/download/download";
+import {
+    extractFileFromTarball,
+    getToolBinaryPath,
+    isValidToolVersion,
+} from "../../commands/utils/helper/binaryDownloadHelper";
+
+describe("binary download version validation", () => {
+    afterEach(() => sinon.restore());
+
+    it("accepts release tags and the nested kubectl cache key", () => {
+        for (const version of ["v0.17.14", "v1.2.3-rc.1+build.5", "latest", "linux-amd64/v1.34.2"]) {
+            assert.strictEqual(isValidToolVersion(version), true, version);
+        }
+    });
+
+    it("rejects filesystem and URL traversal syntax", () => {
+        for (const version of [
+            "",
+            "../other",
+            "v1/../../other",
+            "./v1",
+            "/v1",
+            "C:\\temp\\v1",
+            "..\\other",
+            "%2e%2e/%2e%2e/attacker/repo/releases/download/v1",
+            "v1%2fother",
+            "v1?asset=other",
+            "v1#fragment",
+            "v1//other",
+            "v1.",
+            "...",
+        ]) {
+            assert.strictEqual(isValidToolVersion(version), false, version);
+        }
+    });
+
+    it("rejects an unsafe version before checking the cache or network", async () => {
+        const existsSync = sinon.stub(fsSync, "existsSync");
+        const downloadOnce = sinon.stub(download, "once");
+
+        const result = await getToolBinaryPath(
+            "draft",
+            "%2e%2e/%2e%2e/%2e%2e/%2e%2e/attacker/repo/releases/download/v1",
+            "draft",
+            { downloadUrl: "https://example.invalid/draft", isCompressed: false },
+        );
+
+        assert.deepStrictEqual(result, { succeeded: false, error: "Invalid version for draft." });
+        sinon.assert.notCalled(existsSync);
+        sinon.assert.notCalled(downloadOnce);
+    });
+});
+
+describe("binary download workspace trust", () => {
+    it("ignores workspace-defined executable release tags in Restricted Mode", () => {
+        assert.strictEqual(metadata.capabilities.untrustedWorkspaces.supported, "limited");
+        assert.deepStrictEqual(metadata.capabilities.untrustedWorkspaces.restrictedConfigurations, [
+            "azure.kubelogin.releaseTag",
+            "azure.kubectlgadget.releaseTag",
+            "aks.drafttool.releaseTag",
+            "aks.retinatool.releaseTag",
+            "aks.aksmcpserver.releaseTag",
+        ]);
+    });
+});
 
 describe("binary download archive extraction", () => {
     it("extracts only the first matching file from a gzipped tarball", async () => {
