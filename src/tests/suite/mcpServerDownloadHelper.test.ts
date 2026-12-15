@@ -171,8 +171,8 @@ describe("AKS MCP Server download", () => {
 
     it("restricts the executable release tag in untrusted workspaces", () => {
         assert.strictEqual(metadata.capabilities.untrustedWorkspaces.supported, "limited");
-        assert.deepStrictEqual(metadata.capabilities.untrustedWorkspaces.restrictedConfigurations, [
-            "aks.aksmcpserver.releaseTag",
-        ]);
+        assert.ok(
+            metadata.capabilities.untrustedWorkspaces.restrictedConfigurations.includes("aks.aksmcpserver.releaseTag"),
+        );
     });
 });

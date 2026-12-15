@@ -16,13 +16,35 @@ const maximumTarEntries = 10_000;
 const maximumTarContentBytes = 512 * 1024 * 1024;
 const maximumBinaryBytes = 512 * 1024 * 1024;
 const maximumArchiveBytes = 128 * 1024 * 1024;
+const safeVersionSegment = /^[A-Za-z0-9._+-]*[A-Za-z0-9_+-]$/;
 
 function getToolBaseInstallFolder(toolName: string): string {
-    return path.join(os.homedir(), `.vs-kubernetes/tools/${toolName}`);
+    return path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
 }
 
-function getToolBinaryFolder(toolName: string, version: string): string {
-    return path.join(getToolBaseInstallFolder(toolName), version);
+export function isValidToolVersion(version: string): boolean {
+    const segments = version.split("/");
+    return (
+        version.length > 0 &&
+        segments.every((segment) => segment !== "." && segment !== ".." && safeVersionSegment.test(segment))
+    );
+}
+
+function getToolBinaryFolder(toolName: string, version: string): Errorable<string> {
+    // Callers also interpolate this value into a URL. The per-segment allowlist
+    // blocks both filesystem traversal and URL-normalized encoded dot segments.
+    if (!isValidToolVersion(version)) {
+        return { succeeded: false, error: `Invalid version for ${toolName}.` };
+    }
+
+    const baseFolder = path.resolve(getToolBaseInstallFolder(toolName));
+    const binaryFolder = path.resolve(baseFolder, ...version.split("/"));
+    const relativeFolder = path.relative(baseFolder, binaryFolder);
+    if (relativeFolder === "" || relativeFolder === ".." || relativeFolder.startsWith(`..${path.sep}`)) {
+        return { succeeded: false, error: `Invalid version for ${toolName}.` };
+    }
+
+    return { succeeded: true, result: binaryFolder };
 }
 
 function getToolDownloadFolder(toolName: string): string {
@@ -265,7 +287,12 @@ export async function getToolBinaryPath(
     binaryFilename: string,
     downloadSpec: DownloadSpec,
 ): Promise<Errorable<string>> {
-    const binaryFolder = getToolBinaryFolder(toolName, version);
+    const binaryFolderResult = getToolBinaryFolder(toolName, version);
+    if (failed(binaryFolderResult)) {
+        return binaryFolderResult;
+    }
+
+    const binaryFolder = binaryFolderResult.result;
     const binaryFilePath = path.join(binaryFolder, binaryFilename);
     const expectedSha256 = isArchive(downloadSpec) ? undefined : downloadSpec.expectedSha256;
 

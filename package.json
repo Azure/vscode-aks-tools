@@ -13,8 +13,14 @@
     "capabilities": {
         "untrustedWorkspaces": {
             "supported": "limited",
-            "description": "%Workspace-defined AKS MCP Server versions are disabled in Restricted Mode because the downloaded server is executed on the local machine.%",
-            "restrictedConfigurations": ["aks.aksmcpserver.releaseTag"]
+            "description": "%Workspace-defined tool versions are disabled in Restricted Mode because downloaded tools are executed on the local machine.%",
+            "restrictedConfigurations": [
+                "azure.kubelogin.releaseTag",
+                "azure.kubectlgadget.releaseTag",
+                "aks.drafttool.releaseTag",
+                "aks.retinatool.releaseTag",
+                "aks.aksmcpserver.releaseTag"
+            ]
         },
         "virtualWorkspaces": true
     },
