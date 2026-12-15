@@ -3,7 +3,7 @@ import * as os from "os";
 import path from "path";
 import * as semver from "semver";
 import { getMCPServerConfig } from "../config";
-import { Errorable, failed } from "../errorable";
+import { Errorable, failed, getErrorMessage } from "../errorable";
 import { getToolBinaryPath } from "./binaryDownloadHelper";
 
 const mcpReleaseBaseUrl = "https://github.com/Azure/aks-mcp/releases/download/";
@@ -24,6 +24,62 @@ export function getMCPServerDownloadUrl(releaseTag: string, archiveFilename: str
     }
 
     return { succeeded: true, result: downloadUrl.href };
+}
+
+export async function getMCPServerReleaseSha256(
+    releaseTag: string,
+    archiveFilename: string,
+    downloadUrl: string,
+): Promise<Errorable<string>> {
+    const releaseApiUrl = `https://api.github.com/repos/Azure/aks-mcp/releases/tags/${encodeURIComponent(releaseTag)}`;
+
+    try {
+        const response = await fetch(releaseApiUrl, {
+            redirect: "error",
+            headers: {
+                Accept: "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        });
+        if (!response.ok) {
+            return {
+                succeeded: false,
+                error: `Failed to read AKS MCP Server release metadata (HTTP ${response.status}).`,
+            };
+        }
+
+        const release: unknown = await response.json();
+        if (
+            typeof release !== "object" ||
+            release === null ||
+            !("assets" in release) ||
+            !Array.isArray(release.assets)
+        ) {
+            return { succeeded: false, error: "AKS MCP Server release metadata is invalid." };
+        }
+        if (!("tag_name" in release) || release.tag_name !== releaseTag) {
+            return { succeeded: false, error: "AKS MCP Server release metadata has an unexpected tag." };
+        }
+
+        const matchingAssets = release.assets.filter(
+            (value): value is Record<string, unknown> =>
+                typeof value === "object" && value !== null && value.name === archiveFilename,
+        );
+        if (matchingAssets.length !== 1 || matchingAssets[0].browser_download_url !== downloadUrl) {
+            return { succeeded: false, error: `AKS MCP Server release does not contain ${archiveFilename}.` };
+        }
+        const asset = matchingAssets[0];
+        if (typeof asset.digest !== "string" || !/^sha256:[a-f0-9]{64}$/i.test(asset.digest)) {
+            return {
+                succeeded: false,
+                error: `AKS MCP Server release does not publish a SHA-256 digest for ${archiveFilename}.`,
+            };
+        }
+
+        return { succeeded: true, result: asset.digest.substring("sha256:".length).toLowerCase() };
+    } catch (error) {
+        return { succeeded: false, error: `Failed to read AKS MCP Server release metadata: ${getErrorMessage(error)}` };
+    }
 }
 
 async function getLatestMCPServerReleaseTag() {
@@ -48,12 +104,17 @@ export async function getAKSMCPServerBinaryPath(): Promise<Errorable<string>> {
     if (failed(downloadUrl)) {
         return downloadUrl;
     }
+    const expectedSha256 = await getMCPServerReleaseSha256(releaseTag, archiveFilename, downloadUrl.result);
+    if (failed(expectedSha256)) {
+        return expectedSha256;
+    }
     const pathToBinaryInArchive = getPathToBinaryInArchive();
     const binaryFilename = path.basename(pathToBinaryInArchive);
 
     return await getToolBinaryPath("aks-mcp", releaseTag, binaryFilename, {
         downloadUrl: downloadUrl.result,
         isCompressed: false,
+        expectedSha256: expectedSha256.result,
     });
 }
 

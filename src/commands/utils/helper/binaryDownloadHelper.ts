@@ -10,6 +10,7 @@ import * as tar from "tar-v8";
 import * as yauzl from "yauzl";
 import { createGunzip } from "zlib";
 import { longRunning } from "../host";
+import { createHash } from "crypto";
 
 const maximumTarEntries = 10_000;
 const maximumTarContentBytes = 512 * 1024 * 1024;
@@ -34,6 +35,7 @@ type CommonDownloadSpec = {
 
 export type BinaryDownloadSpec = CommonDownloadSpec & {
     isCompressed: false;
+    expectedSha256?: string;
 };
 
 export type ArchiveDownloadSpec = CommonDownloadSpec & {
@@ -45,6 +47,16 @@ export type DownloadSpec = BinaryDownloadSpec | ArchiveDownloadSpec;
 
 function isArchive(downloadSpec: DownloadSpec): downloadSpec is ArchiveDownloadSpec {
     return downloadSpec.isCompressed;
+}
+
+export async function fileMatchesSha256(filePath: string, expectedSha256: string): Promise<boolean> {
+    if (!/^[a-f0-9]{64}$/i.test(expectedSha256)) {
+        throw new Error("Expected SHA-256 digest is invalid.");
+    }
+
+    const hash = createHash("sha256");
+    await pipeline(fs.createReadStream(filePath), hash);
+    return hash.digest("hex") === expectedSha256.toLowerCase();
 }
 
 /**
@@ -255,9 +267,21 @@ export async function getToolBinaryPath(
 ): Promise<Errorable<string>> {
     const binaryFolder = getToolBinaryFolder(toolName, version);
     const binaryFilePath = path.join(binaryFolder, binaryFilename);
+    const expectedSha256 = isArchive(downloadSpec) ? undefined : downloadSpec.expectedSha256;
 
     if (fs.existsSync(binaryFilePath)) {
-        return { succeeded: true, result: binaryFilePath };
+        if (!expectedSha256) {
+            return { succeeded: true, result: binaryFilePath };
+        }
+
+        try {
+            if (await fileMatchesSha256(binaryFilePath, expectedSha256)) {
+                return { succeeded: true, result: binaryFilePath };
+            }
+            fs.rmSync(binaryFilePath, { force: true });
+        } catch (error) {
+            return { succeeded: false, error: `Failed to verify cached ${toolName} binary: ${error}` };
+        }
     }
 
     return await longRunning(`Downloading ${toolName} to ${binaryFilePath}.`, () =>
@@ -281,6 +305,23 @@ async function downloadTool(
             succeeded: false,
             error: `Failed to download binary from ${downloadSpec.downloadUrl}: ${downloadResult.error}`,
         };
+    }
+
+    if (!isArchive(downloadSpec) && downloadSpec.expectedSha256) {
+        try {
+            if (!(await fileMatchesSha256(downloadFilePath, downloadSpec.expectedSha256))) {
+                fs.rmSync(downloadFilePath, { force: true });
+                download.clear(downloadFilePath);
+                return {
+                    succeeded: false,
+                    error: `Downloaded ${toolName} binary failed SHA-256 verification.`,
+                };
+            }
+        } catch (error) {
+            fs.rmSync(downloadFilePath, { force: true });
+            download.clear(downloadFilePath);
+            return { succeeded: false, error: `Failed to verify downloaded ${toolName} binary: ${error}` };
+        }
     }
 
     if (isArchive(downloadSpec)) {

@@ -2,9 +2,84 @@ import * as assert from "assert";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import { createHash, randomUUID } from "crypto";
+import { createServer } from "http";
 import { create, WriteEntry } from "tar-v8";
 import { gzipSync } from "zlib";
-import { extractFileFromTarball } from "../../commands/utils/helper/binaryDownloadHelper";
+import { extractFileFromTarball, getToolBinaryPath } from "../../commands/utils/helper/binaryDownloadHelper";
+
+describe("binary download integrity", () => {
+    it("rejects a downloaded binary that does not match its expected SHA-256 digest", async () => {
+        const toolName = `checksum-test-${randomUUID()}`;
+        const toolFolder = path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
+        const server = createServer((_request, response) => {
+            response.writeHead(200);
+            response.end("untrusted binary");
+        });
+
+        try {
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const address = server.address();
+            assert.ok(address && typeof address !== "string");
+
+            const result = await getToolBinaryPath(toolName, "v1.0.0", "tool", {
+                downloadUrl: `http://127.0.0.1:${address.port}/tool`,
+                isCompressed: false,
+                expectedSha256: "0".repeat(64),
+            });
+
+            assert.ok(!result.succeeded);
+            assert.match(result.error, /failed SHA-256 verification/);
+            await assert.rejects(fs.access(path.join(toolFolder, "v1.0.0", "tool")));
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+            await fs.rm(toolFolder, { recursive: true, force: true });
+        }
+    });
+
+    it("verifies both a new download and an existing cached binary", async () => {
+        const trustedBinary = "trusted binary";
+        const expectedSha256 = createHash("sha256").update(trustedBinary).digest("hex");
+        const toolName = `checksum-test-${randomUUID()}`;
+        const toolFolder = path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
+        let requestCount = 0;
+        const server = createServer((_request, response) => {
+            requestCount += 1;
+            response.writeHead(200);
+            response.end(trustedBinary);
+        });
+
+        try {
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const address = server.address();
+            assert.ok(address && typeof address !== "string");
+            const downloadSpec = {
+                downloadUrl: `http://127.0.0.1:${address.port}/tool`,
+                isCompressed: false as const,
+                expectedSha256,
+            };
+
+            const first = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(first.succeeded, first.succeeded ? "" : first.error);
+            assert.strictEqual(await fs.readFile(first.result, "utf8"), trustedBinary);
+            assert.strictEqual(requestCount, 1);
+
+            const cached = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(cached.succeeded, cached.succeeded ? "" : cached.error);
+            assert.strictEqual(await fs.readFile(cached.result, "utf8"), trustedBinary);
+            assert.strictEqual(requestCount, 1);
+
+            await fs.writeFile(first.result, "tampered cache");
+            const second = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(second.succeeded, second.succeeded ? "" : second.error);
+            assert.strictEqual(await fs.readFile(second.result, "utf8"), trustedBinary);
+            assert.strictEqual(requestCount, 2);
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+            await fs.rm(toolFolder, { recursive: true, force: true });
+        }
+    });
+});
 
 describe("binary download archive extraction", () => {
     it("extracts only the first matching file from a gzipped tarball", async () => {
