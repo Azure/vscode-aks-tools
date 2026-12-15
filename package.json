@@ -12,7 +12,9 @@
     },
     "capabilities": {
         "untrustedWorkspaces": {
-            "supported": true
+            "supported": "limited",
+            "description": "%Workspace-defined AKS MCP Server versions are disabled in Restricted Mode because the downloaded server is executed on the local machine.%",
+            "restrictedConfigurations": ["aks.aksmcpserver.releaseTag"]
         },
         "virtualWorkspaces": true
     },
