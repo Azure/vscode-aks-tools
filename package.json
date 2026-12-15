@@ -12,7 +12,15 @@
     },
     "capabilities": {
         "untrustedWorkspaces": {
-            "supported": true
+            "supported": "limited",
+            "description": "%Workspace-defined tool versions are disabled in Restricted Mode because downloaded tools are executed on the local machine.%",
+            "restrictedConfigurations": [
+                "azure.kubelogin.releaseTag",
+                "azure.kubectlgadget.releaseTag",
+                "aks.drafttool.releaseTag",
+                "aks.retinatool.releaseTag",
+                "aks.aksmcpserver.releaseTag"
+            ]
         },
         "virtualWorkspaces": true
     },
