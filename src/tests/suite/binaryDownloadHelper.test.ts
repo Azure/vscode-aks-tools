@@ -147,6 +147,116 @@ describe("binary download integrity", () => {
             await fs.rm(toolFolder, { recursive: true, force: true });
         }
     });
+
+    it("coalesces concurrent cold starts through verification and installation", async () => {
+        const trustedBinary = Buffer.alloc(8 * 1024 * 1024, 0x61);
+        const expectedSha256 = createHash("sha256").update(trustedBinary).digest("hex");
+        const toolName = `checksum-test-${randomUUID()}`;
+        const toolFolder = path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
+        let requestCount = 0;
+        const server = createServer((_request, response) => {
+            requestCount += 1;
+            response.writeHead(200);
+            response.end(trustedBinary);
+        });
+
+        try {
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const address = server.address();
+            assert.ok(address && typeof address !== "string");
+            const downloadSpec = {
+                downloadUrl: `http://127.0.0.1:${address.port}/tool`,
+                isCompressed: false as const,
+                expectedSha256,
+            };
+
+            const [first, second] = await Promise.all([
+                getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec),
+                getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec),
+            ]);
+
+            assert.ok(first.succeeded, first.succeeded ? "" : first.error);
+            assert.ok(second.succeeded, second.succeeded ? "" : second.error);
+            assert.strictEqual(first.result, second.result);
+            assert.strictEqual(await fs.readFile(first.result, "utf8"), trustedBinary.toString());
+            assert.strictEqual(requestCount, 1);
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+            await fs.rm(toolFolder, { recursive: true, force: true });
+        }
+    });
+
+    it("returns a failure when temporary-file cleanup fails", async () => {
+        const toolName = `checksum-test-${randomUUID()}`;
+        const toolFolder = path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
+        const server = createServer((_request, response) => {
+            response.writeHead(200);
+            response.end("untrusted binary");
+        });
+
+        try {
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const address = server.address();
+            assert.ok(address && typeof address !== "string");
+            const remove = sinon.stub(fsSync, "rmSync").throws(new Error("cleanup denied"));
+
+            const result = await getToolBinaryPath(toolName, "v1.0.0", "tool", {
+                downloadUrl: `http://127.0.0.1:${address.port}/tool`,
+                isCompressed: false,
+                expectedSha256: "0".repeat(64),
+            });
+
+            assert.ok(!result.succeeded);
+            assert.match(result.error, /Failed to clean up temporary tool files/);
+            assert.match(result.error, /cleanup denied/);
+            sinon.assert.calledOnce(remove);
+        } finally {
+            sinon.restore();
+            await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+            await fs.rm(toolFolder, { recursive: true, force: true });
+        }
+    });
+
+    it("does not cache a binary when chmod fails", async () => {
+        const trustedBinary = "trusted binary";
+        const expectedSha256 = createHash("sha256").update(trustedBinary).digest("hex");
+        const toolName = `checksum-test-${randomUUID()}`;
+        const toolFolder = path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
+        const finalPath = path.join(toolFolder, "v1.0.0", "tool");
+        let requestCount = 0;
+        const server = createServer((_request, response) => {
+            requestCount += 1;
+            response.writeHead(200);
+            response.end(trustedBinary);
+        });
+
+        try {
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const address = server.address();
+            assert.ok(address && typeof address !== "string");
+            const downloadSpec = {
+                downloadUrl: `http://127.0.0.1:${address.port}/tool`,
+                isCompressed: false as const,
+                expectedSha256,
+            };
+            const chmod = sinon.stub(fsSync, "chmodSync").throws(new Error("chmod denied"));
+
+            const first = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(!first.succeeded);
+            assert.match(first.error, /chmod denied/);
+            await assert.rejects(fs.access(finalPath));
+
+            chmod.restore();
+            const second = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(second.succeeded, second.succeeded ? "" : second.error);
+            assert.strictEqual(await fs.readFile(second.result, "utf8"), trustedBinary);
+            assert.strictEqual(requestCount, 2);
+        } finally {
+            sinon.restore();
+            await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+            await fs.rm(toolFolder, { recursive: true, force: true });
+        }
+    });
 });
 
 describe("binary download archive extraction", () => {

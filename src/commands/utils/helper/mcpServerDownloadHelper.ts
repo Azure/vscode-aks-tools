@@ -7,6 +7,30 @@ import { Errorable, failed, getErrorMessage } from "../errorable";
 import { getToolBinaryPath } from "./binaryDownloadHelper";
 
 const mcpReleaseBaseUrl = "https://github.com/Azure/aks-mcp/releases/download/";
+const mcpReleaseMetadataTimeoutMs = 30_000;
+
+function getRateLimitDetail(response: Response): string {
+    const remaining = response.headers.get("x-ratelimit-remaining");
+    const retryAfter = response.headers.get("retry-after");
+    if (remaining !== "0" && response.status !== 429 && !retryAfter) {
+        return "";
+    }
+
+    const resetHeader = response.headers.get("x-ratelimit-reset");
+    const resetSeconds = resetHeader && /^\d+$/.test(resetHeader) ? Number(resetHeader) : Number.NaN;
+    if (Number.isFinite(resetSeconds) && resetSeconds > 0) {
+        const resetDate = new Date(resetSeconds * 1000);
+        if (!Number.isNaN(resetDate.valueOf())) {
+            return ` GitHub API rate limit exhausted until ${resetDate.toISOString()}.`;
+        }
+    }
+
+    if (retryAfter) {
+        return ` GitHub API rate limit exhausted; retry after ${retryAfter}.`;
+    }
+
+    return " GitHub API rate limit exhausted.";
+}
 
 export function getMCPServerDownloadUrl(releaseTag: string, archiveFilename: string): Errorable<string> {
     const parsedTag = semver.parse(releaseTag, { loose: false });
@@ -17,8 +41,9 @@ export function getMCPServerDownloadUrl(releaseTag: string, archiveFilename: str
         return { succeeded: false, error: "AKS MCP Server release tag must be a v-prefixed semantic version." };
     }
 
-    const downloadUrl = new URL(`${releaseTag}/${archiveFilename}`, mcpReleaseBaseUrl);
-    const expectedPath = `/Azure/aks-mcp/releases/download/${releaseTag}/${archiveFilename}`;
+    const encodedReleaseTag = encodeURIComponent(releaseTag);
+    const downloadUrl = new URL(`${encodedReleaseTag}/${archiveFilename}`, mcpReleaseBaseUrl);
+    const expectedPath = `/Azure/aks-mcp/releases/download/${encodedReleaseTag}/${archiveFilename}`;
     if (downloadUrl.origin !== "https://github.com" || downloadUrl.pathname !== expectedPath) {
         return { succeeded: false, error: "AKS MCP Server release URL is invalid." };
     }
@@ -30,12 +55,16 @@ export async function getMCPServerReleaseSha256(
     releaseTag: string,
     archiveFilename: string,
     downloadUrl: string,
+    timeoutMs = mcpReleaseMetadataTimeoutMs,
 ): Promise<Errorable<string>> {
     const releaseApiUrl = `https://api.github.com/repos/Azure/aks-mcp/releases/tags/${encodeURIComponent(releaseTag)}`;
+    const abortController = new AbortController();
+    const timeout = setTimeout(() => abortController.abort(), timeoutMs);
 
     try {
         const response = await fetch(releaseApiUrl, {
             redirect: "error",
+            signal: abortController.signal,
             headers: {
                 Accept: "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
@@ -44,7 +73,7 @@ export async function getMCPServerReleaseSha256(
         if (!response.ok) {
             return {
                 succeeded: false,
-                error: `Failed to read AKS MCP Server release metadata (HTTP ${response.status}).`,
+                error: `Failed to read AKS MCP Server release metadata (HTTP ${response.status}).${getRateLimitDetail(response)}`,
             };
         }
 
@@ -78,7 +107,15 @@ export async function getMCPServerReleaseSha256(
 
         return { succeeded: true, result: asset.digest.substring("sha256:".length).toLowerCase() };
     } catch (error) {
+        if (abortController.signal.aborted) {
+            return {
+                succeeded: false,
+                error: `Timed out after ${timeoutMs} ms while reading AKS MCP Server release metadata.`,
+            };
+        }
         return { succeeded: false, error: `Failed to read AKS MCP Server release metadata: ${getErrorMessage(error)}` };
+    } finally {
+        clearTimeout(timeout);
     }
 }
 

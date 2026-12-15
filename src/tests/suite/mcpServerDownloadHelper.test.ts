@@ -23,8 +23,33 @@ describe("AKS MCP Server download", () => {
     it("accepts prerelease tags without weakening the URL boundary", () => {
         assert.deepStrictEqual(getMCPServerDownloadUrl("v1.2.3-rc.1+build.5", "aks-mcp-linux-amd64"), {
             succeeded: true,
-            result: "https://github.com/Azure/aks-mcp/releases/download/v1.2.3-rc.1+build.5/aks-mcp-linux-amd64",
+            result: "https://github.com/Azure/aks-mcp/releases/download/v1.2.3-rc.1%2Bbuild.5/aks-mcp-linux-amd64",
         });
+    });
+
+    it("matches GitHub metadata for build-metadata release tags", async () => {
+        const releaseTag = "v1.2.3-rc.1+build.5";
+        const downloadUrl =
+            "https://github.com/Azure/aks-mcp/releases/download/v1.2.3-rc.1%2Bbuild.5/aks-mcp-linux-amd64";
+        const digest = "a".repeat(64);
+        sinon.stub(globalThis, "fetch").resolves(
+            new Response(
+                JSON.stringify({
+                    tag_name: releaseTag,
+                    assets: [
+                        {
+                            name: "aks-mcp-linux-amd64",
+                            browser_download_url: downloadUrl,
+                            digest: `sha256:${digest}`,
+                        },
+                    ],
+                }),
+            ),
+        );
+
+        const result = await getMCPServerReleaseSha256(releaseTag, "aks-mcp-linux-amd64", downloadUrl);
+
+        assert.deepStrictEqual(result, { succeeded: true, result: digest });
     });
 
     it("rejects values that URL parsing could reinterpret", () => {
@@ -65,17 +90,100 @@ describe("AKS MCP Server download", () => {
         const result = await getMCPServerReleaseSha256("v0.0.19", "aks-mcp-linux-amd64", downloadUrl);
 
         assert.deepStrictEqual(result, { succeeded: true, result: digest });
-        sinon.assert.calledOnceWithExactly(
-            fetchRelease,
+        sinon.assert.calledOnce(fetchRelease);
+        assert.strictEqual(
+            fetchRelease.firstCall.args[0],
             "https://api.github.com/repos/Azure/aks-mcp/releases/tags/v0.0.19",
-            {
-                redirect: "error",
-                headers: {
-                    Accept: "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
-            },
         );
+        assert.strictEqual(fetchRelease.firstCall.args[1]?.redirect, "error");
+        assert.ok(fetchRelease.firstCall.args[1]?.signal instanceof AbortSignal);
+        assert.deepStrictEqual(fetchRelease.firstCall.args[1]?.headers, {
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        });
+    });
+
+    it("times out a stalled release metadata request", async () => {
+        sinon.stub(globalThis, "fetch").callsFake(
+            (_input, init) =>
+                new Promise((_resolve, reject) => {
+                    init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+                }),
+        );
+
+        const result = await getMCPServerReleaseSha256(
+            "v0.0.19",
+            "aks-mcp-linux-amd64",
+            "https://github.com/Azure/aks-mcp/releases/download/v0.0.19/aks-mcp-linux-amd64",
+            1,
+        );
+
+        assert.deepStrictEqual(result, {
+            succeeded: false,
+            error: "Timed out after 1 ms while reading AKS MCP Server release metadata.",
+        });
+    });
+
+    it("reports GitHub API rate-limit exhaustion", async () => {
+        sinon.stub(globalThis, "fetch").resolves(
+            new Response("rate limited", {
+                status: 403,
+                headers: {
+                    "x-ratelimit-remaining": "0",
+                    "x-ratelimit-reset": "1893456000",
+                },
+            }),
+        );
+
+        const result = await getMCPServerReleaseSha256(
+            "v0.0.19",
+            "aks-mcp-linux-amd64",
+            "https://github.com/Azure/aks-mcp/releases/download/v0.0.19/aks-mcp-linux-amd64",
+        );
+
+        assert.deepStrictEqual(result, {
+            succeeded: false,
+            error: "Failed to read AKS MCP Server release metadata (HTTP 403). GitHub API rate limit exhausted until 2030-01-01T00:00:00.000Z.",
+        });
+    });
+
+    it("keeps rate-limit diagnostics stable for malformed reset metadata", async () => {
+        const fetchRelease = sinon.stub(globalThis, "fetch");
+        fetchRelease.resolves(
+            new Response("rate limited", {
+                status: 403,
+                headers: {
+                    "x-ratelimit-remaining": "0",
+                    "x-ratelimit-reset": "not-a-date",
+                },
+            }),
+        );
+
+        const malformedReset = await getMCPServerReleaseSha256(
+            "v0.0.19",
+            "aks-mcp-linux-amd64",
+            "https://github.com/Azure/aks-mcp/releases/download/v0.0.19/aks-mcp-linux-amd64",
+        );
+        assert.deepStrictEqual(malformedReset, {
+            succeeded: false,
+            error: "Failed to read AKS MCP Server release metadata (HTTP 403). GitHub API rate limit exhausted.",
+        });
+
+        fetchRelease.resolves(
+            new Response("rate limited", {
+                status: 429,
+                headers: { "retry-after": "60" },
+            }),
+        );
+        const retryAfter = await getMCPServerReleaseSha256(
+            "v0.0.19",
+            "aks-mcp-linux-amd64",
+            "https://github.com/Azure/aks-mcp/releases/download/v0.0.19/aks-mcp-linux-amd64",
+        );
+        assert.deepStrictEqual(retryAfter, {
+            succeeded: false,
+            error: "Failed to read AKS MCP Server release metadata (HTTP 429). GitHub API rate limit exhausted; retry after 60.",
+        });
     });
 
     it("rejects missing, malformed, or mismatched release integrity metadata", async () => {
