@@ -64,6 +64,7 @@ export type BinaryDownloadSpec = CommonDownloadSpec & {
 export type ArchiveDownloadSpec = CommonDownloadSpec & {
     isCompressed: true;
     pathToBinaryInArchive: string;
+    expectedSha256?: string;
 };
 
 export type DownloadSpec = BinaryDownloadSpec | ArchiveDownloadSpec;
@@ -74,7 +75,12 @@ function isArchive(downloadSpec: DownloadSpec): downloadSpec is ArchiveDownloadS
 
 function getToolInstallRequestKey(downloadSpec: DownloadSpec): string {
     return isArchive(downloadSpec)
-        ? JSON.stringify(["archive", downloadSpec.downloadUrl, downloadSpec.pathToBinaryInArchive])
+        ? JSON.stringify([
+              "archive",
+              downloadSpec.downloadUrl,
+              downloadSpec.pathToBinaryInArchive,
+              downloadSpec.expectedSha256?.toLowerCase() ?? null,
+          ])
         : JSON.stringify(["binary", downloadSpec.downloadUrl, downloadSpec.expectedSha256?.toLowerCase() ?? null]);
 }
 
@@ -83,9 +89,48 @@ export async function fileMatchesSha256(filePath: string, expectedSha256: string
         throw new Error("Expected SHA-256 digest is invalid.");
     }
 
+    return (await getFileSha256(filePath)) === expectedSha256.toLowerCase();
+}
+
+async function getFileSha256(filePath: string): Promise<string> {
     const hash = createHash("sha256");
     await pipeline(fs.createReadStream(filePath), hash);
-    return hash.digest("hex") === expectedSha256.toLowerCase();
+    return hash.digest("hex");
+}
+
+async function archiveInstallMatchesSha256(
+    binaryFilePath: string,
+    integrityFilePath: string,
+    expectedArchiveSha256: string,
+): Promise<boolean> {
+    if (!fs.existsSync(integrityFilePath)) {
+        return false;
+    }
+
+    let integrity: unknown;
+    try {
+        integrity = JSON.parse(fs.readFileSync(integrityFilePath, "utf8"));
+    } catch (error) {
+        if (error instanceof SyntaxError) {
+            return false;
+        }
+        throw error;
+    }
+
+    if (
+        typeof integrity !== "object" ||
+        integrity === null ||
+        !("archiveSha256" in integrity) ||
+        typeof integrity.archiveSha256 !== "string" ||
+        integrity.archiveSha256.toLowerCase() !== expectedArchiveSha256.toLowerCase() ||
+        !("binarySha256" in integrity) ||
+        typeof integrity.binarySha256 !== "string" ||
+        !/^[a-f0-9]{64}$/i.test(integrity.binarySha256)
+    ) {
+        return false;
+    }
+
+    return await fileMatchesSha256(binaryFilePath, integrity.binarySha256);
 }
 
 /**
@@ -329,7 +374,8 @@ async function getOrDownloadToolBinary(
     binaryFilePath: string,
     downloadSpec: DownloadSpec,
 ): Promise<Errorable<string>> {
-    const expectedSha256 = isArchive(downloadSpec) ? undefined : downloadSpec.expectedSha256;
+    const expectedSha256 = downloadSpec.expectedSha256;
+    const integrityFilePath = `${binaryFilePath}.integrity.json`;
 
     if (fs.existsSync(binaryFilePath)) {
         if (!expectedSha256) {
@@ -337,10 +383,14 @@ async function getOrDownloadToolBinary(
         }
 
         try {
-            if (await fileMatchesSha256(binaryFilePath, expectedSha256)) {
+            const matchesExpectedSha256 = isArchive(downloadSpec)
+                ? await archiveInstallMatchesSha256(binaryFilePath, integrityFilePath, expectedSha256)
+                : await fileMatchesSha256(binaryFilePath, expectedSha256);
+            if (matchesExpectedSha256) {
                 return { succeeded: true, result: binaryFilePath };
             }
             fs.rmSync(binaryFilePath, { force: true });
+            fs.rmSync(integrityFilePath, { force: true });
         } catch (error) {
             return { succeeded: false, error: `Failed to verify cached ${toolName} binary: ${error}` };
         }
@@ -361,6 +411,7 @@ async function downloadTool(
     const downloadFolder = getToolDownloadFolder(toolName);
     const operationId = randomUUID();
     const partialFilePath = path.join(binaryFolder, `.${path.basename(binaryFilePath)}.${operationId}.partial`);
+    const integrityFilePath = `${binaryFilePath}.integrity.json`;
     const downloadFilePath = isArchive(downloadSpec)
         ? path.join(downloadFolder, `${operationId}-${downloadFileName}`)
         : partialFilePath;
@@ -374,13 +425,12 @@ async function downloadTool(
                 error: `Failed to download binary from ${downloadSpec.downloadUrl}: ${downloadResult.error}`,
             };
         } else if (
-            !isArchive(downloadSpec) &&
             downloadSpec.expectedSha256 &&
             !(await fileMatchesSha256(downloadFilePath, downloadSpec.expectedSha256))
         ) {
             result = {
                 succeeded: false,
-                error: `Downloaded ${toolName} binary failed SHA-256 verification.`,
+                error: `Downloaded ${toolName} ${isArchive(downloadSpec) ? "archive" : "binary"} failed SHA-256 verification.`,
             };
         } else {
             if (isArchive(downloadSpec)) {
@@ -390,6 +440,16 @@ async function downloadTool(
 
             fs.chmodSync(partialFilePath, "0755");
             await moveFile(partialFilePath, binaryFilePath);
+            if (isArchive(downloadSpec) && downloadSpec.expectedSha256) {
+                fs.writeFileSync(
+                    integrityFilePath,
+                    `${JSON.stringify({
+                        archiveSha256: downloadSpec.expectedSha256.toLowerCase(),
+                        binarySha256: await getFileSha256(binaryFilePath),
+                    })}\n`,
+                    { encoding: "utf8", mode: 0o600 },
+                );
+            }
             result = { succeeded: true, result: binaryFilePath };
         }
     } catch (error) {

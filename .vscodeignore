@@ -15,3 +15,5 @@ tslint.json
 node_modules/**
 .git/**
 .github/**
+*.vsix
+*.vsix.zip

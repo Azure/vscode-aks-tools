@@ -4,6 +4,7 @@ node_modules
 vsix
 .vscode-test/
 *.vsix
+*.vsix.zip
 .DS_Store
 planning/
 bin/

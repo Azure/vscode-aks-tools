@@ -263,11 +263,10 @@ function getConfigValue(config: vscode.WorkspaceConfiguration, key: string): Err
     if (value === undefined) {
         return { succeeded: false, error: `${key} not defined.` };
     }
-    const result = value as string;
-    if (result === undefined) {
+    if (typeof value !== "string") {
         return { succeeded: false, error: `${key} value has type: ${typeof value}; expected string.` };
     }
-    return { succeeded: true, result: result };
+    return { succeeded: true, result: value };
 }
 
 export function getKubectlCustomCommands(): PresetCommand[] {
