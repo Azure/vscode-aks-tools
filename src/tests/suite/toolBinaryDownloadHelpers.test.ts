@@ -1,12 +1,15 @@
 import * as assert from "assert";
 import * as os from "os";
+import * as path from "path";
 import * as sinon from "sinon";
 import * as vscode from "vscode";
 import * as downloads from "../../commands/utils/helper/binaryDownloadHelper";
 import { getDraftBinaryPath } from "../../commands/utils/helper/draftBinaryDownload";
+import { getKubectlGadgetBinaryPath } from "../../commands/utils/helper/kubectlGadgetDownload";
+import { getKubeloginBinaryPath } from "../../commands/utils/helper/kubeloginDownload";
 import { getRetinaBinaryPath } from "../../commands/utils/helper/retinaBinaryDownload";
 
-describe("Draft and Retina downloads", () => {
+describe("Tool binary downloads", () => {
     afterEach(() => sinon.restore());
 
     it("passes the official Draft asset digest to the shared downloader", async () => {
@@ -90,9 +93,97 @@ describe("Draft and Retina downloads", () => {
         });
     });
 
+    it("passes the official kubelogin archive digest to the shared downloader", async () => {
+        const releaseTag = "v0.2.19";
+        const architecture = os.arch() === "x64" ? "amd64" : os.arch();
+        const downloadOperatingSystem = os.platform() === "win32" ? "win" : os.platform().toLocaleLowerCase();
+        const archiveOperatingSystem = os.platform() === "win32" ? "windows" : os.platform().toLocaleLowerCase();
+        const extension = os.platform() === "win32" ? ".exe" : "";
+        const assetFilename = `kubelogin-${downloadOperatingSystem}-${architecture}.zip`;
+        const archiveBinaryPath = path.join(
+            "bin",
+            `${archiveOperatingSystem}_${architecture}`,
+            `kubelogin${extension}`,
+        );
+        const binaryFilename = `kubelogin${extension}`;
+        const downloadUrl = `https://github.com/Azure/kubelogin/releases/download/${releaseTag}/${assetFilename}`;
+        const digest = "c".repeat(64);
+        const config = { get: () => releaseTag } as unknown as vscode.WorkspaceConfiguration;
+        sinon.stub(vscode.workspace, "getConfiguration").returns(config);
+        sinon.stub(globalThis, "fetch").resolves(
+            new Response(
+                JSON.stringify({
+                    tag_name: releaseTag,
+                    assets: [
+                        {
+                            name: assetFilename,
+                            browser_download_url: downloadUrl,
+                            digest: `sha256:${digest}`,
+                        },
+                    ],
+                }),
+            ),
+        );
+        const getToolBinaryPath = sinon
+            .stub(downloads, "getToolBinaryPath")
+            .resolves({ succeeded: true, result: "/trusted/kubelogin" });
+
+        const result = await getKubeloginBinaryPath();
+
+        assert.deepStrictEqual(result, { succeeded: true, result: "/trusted/kubelogin" });
+        sinon.assert.calledOnceWithExactly(getToolBinaryPath, "kubelogin", releaseTag, binaryFilename, {
+            downloadUrl,
+            isCompressed: true,
+            pathToBinaryInArchive: archiveBinaryPath,
+            expectedSha256: digest,
+        });
+    });
+
+    it("passes the official kubectl-gadget archive digest to the shared downloader", async () => {
+        const releaseTag = "v0.53.2";
+        const architecture = os.arch() === "x64" ? "amd64" : os.arch();
+        const operatingSystem = os.platform() === "win32" ? "windows" : os.platform().toLocaleLowerCase();
+        const extension = operatingSystem === "windows" ? ".exe" : "";
+        const assetFilename = `kubectl-gadget-${operatingSystem}-${architecture}-${releaseTag}.tar.gz`;
+        const binaryFilename = `kubectl-gadget${extension}`;
+        const downloadUrl = `https://github.com/inspektor-gadget/inspektor-gadget/releases/download/${releaseTag}/${assetFilename}`;
+        const digest = "d".repeat(64);
+        const config = { get: () => releaseTag } as unknown as vscode.WorkspaceConfiguration;
+        sinon.stub(vscode.workspace, "getConfiguration").returns(config);
+        sinon.stub(globalThis, "fetch").resolves(
+            new Response(
+                JSON.stringify({
+                    tag_name: releaseTag,
+                    assets: [
+                        {
+                            name: assetFilename,
+                            browser_download_url: downloadUrl,
+                            digest: `sha256:${digest}`,
+                        },
+                    ],
+                }),
+            ),
+        );
+        const getToolBinaryPath = sinon
+            .stub(downloads, "getToolBinaryPath")
+            .resolves({ succeeded: true, result: "/trusted/kubectl-gadget" });
+
+        const result = await getKubectlGadgetBinaryPath();
+
+        assert.deepStrictEqual(result, { succeeded: true, result: "/trusted/kubectl-gadget" });
+        sinon.assert.calledOnceWithExactly(getToolBinaryPath, "kubectl-gadget", releaseTag, binaryFilename, {
+            downloadUrl,
+            isCompressed: true,
+            pathToBinaryInArchive: binaryFilename,
+            expectedSha256: digest,
+        });
+    });
+
     for (const testCase of [
         { toolName: "Draft", getBinaryPath: getDraftBinaryPath },
         { toolName: "Retina", getBinaryPath: getRetinaBinaryPath },
+        { toolName: "kubelogin", getBinaryPath: getKubeloginBinaryPath },
+        { toolName: "kubectl-gadget", getBinaryPath: getKubectlGadgetBinaryPath },
     ]) {
         it(`rejects an unsafe ${testCase.toolName} workspace tag before any request`, async () => {
             const config = {

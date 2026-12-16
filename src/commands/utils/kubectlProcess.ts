@@ -1,5 +1,8 @@
 import { ChildProcess, spawn } from "child_process";
 import { posix, win32 } from "path";
+import { Observable } from "rxjs";
+import { StringDecoder } from "string_decoder";
+import { OutputStream } from "./commands";
 import { ShellResult } from "./shell";
 
 export interface KubectlInvocation {
@@ -150,6 +153,149 @@ export class KubectlProcessRunner {
                 fail(error instanceof Error ? error : new Error(String(error)));
             }
         });
+    }
+
+    observe(invocation: KubectlInvocation, monitor?: KubectlOutputMonitor): OutputStream {
+        if (this.disposed) {
+            throw new Error("The AKS kubectl runner has been disposed.");
+        }
+
+        let stop: () => void = () => {};
+        let outputDisposed = false;
+        let subscribed = false;
+        const lines = new Observable<string>((subscriber) => {
+            if (this.disposed) {
+                subscriber.error(new Error("The AKS kubectl runner has been disposed."));
+                return;
+            }
+            if (outputDisposed) {
+                subscriber.complete();
+                return;
+            }
+            if (subscribed) {
+                subscriber.error(new Error("A streaming kubectl process can only be observed once."));
+                return;
+            }
+            subscribed = true;
+
+            const stderr: Buffer[] = [];
+            const decoder = new StringDecoder("utf8");
+            let stderrBytes = 0;
+            let pendingLine = "";
+            let settled = false;
+            let child: ChildProcess | undefined;
+
+            stop = () => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                this.pending.delete(stop);
+                child?.kill("SIGKILL");
+                child?.stdin?.destroy();
+                child?.stdout?.destroy();
+                child?.stderr?.destroy();
+                subscriber.complete();
+            };
+            const fail = (error: Error) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                this.pending.delete(stop);
+                child?.kill("SIGKILL");
+                child?.stdin?.destroy();
+                child?.stdout?.destroy();
+                child?.stderr?.destroy();
+                subscriber.error(error);
+            };
+            const emitLines = (text: string) => {
+                pendingLine += text;
+                let newlineIndex = pendingLine.indexOf("\n");
+                while (newlineIndex !== -1) {
+                    const line = pendingLine.slice(0, newlineIndex).replace(/\r$/, "");
+                    if (Buffer.byteLength(line) > MAX_KUBECTL_OUTPUT_BYTES) {
+                        fail(
+                            new Error(`kubectl output line exceeded ${MAX_KUBECTL_OUTPUT_BYTES / (1024 * 1024)} MiB.`),
+                        );
+                        return;
+                    }
+                    pendingLine = pendingLine.slice(newlineIndex + 1);
+                    subscriber.next(line);
+                    newlineIndex = pendingLine.indexOf("\n");
+                }
+                if (Buffer.byteLength(pendingLine) > MAX_KUBECTL_OUTPUT_BYTES) {
+                    fail(new Error(`kubectl output line exceeded ${MAX_KUBECTL_OUTPUT_BYTES / (1024 * 1024)} MiB.`));
+                }
+            };
+
+            this.pending.add(stop);
+            try {
+                child = spawn(invocation.executable, invocation.args, {
+                    cwd: invocation.cwd,
+                    env: invocation.env,
+                    shell: false,
+                    windowsHide: true,
+                });
+                child.once("error", fail);
+                child.stdout?.on("data", (data: Buffer | string) => {
+                    if (!settled) {
+                        emitLines(decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(data)));
+                    }
+                });
+                child.stderr?.on("data", (data: Buffer | string) => {
+                    if (settled) {
+                        return;
+                    }
+                    const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
+                    stderrBytes += chunk.length;
+                    if (stderrBytes > MAX_KUBECTL_OUTPUT_BYTES) {
+                        fail(new Error(`kubectl stderr exceeded ${MAX_KUBECTL_OUTPUT_BYTES / (1024 * 1024)} MiB.`));
+                        return;
+                    }
+                    stderr.push(chunk);
+                    monitor?.onStderr(chunk.toString());
+                });
+                child.once("close", (code: number | null, signal: NodeJS.Signals | null) => {
+                    if (settled) {
+                        return;
+                    }
+                    if (signal) {
+                        fail(new Error(`kubectl terminated by signal ${signal}.`));
+                        return;
+                    }
+                    monitor?.onExit(code);
+                    emitLines(decoder.end());
+                    if (settled) {
+                        return;
+                    }
+                    if (pendingLine) {
+                        subscriber.next(pendingLine);
+                    }
+                    settled = true;
+                    this.pending.delete(stop);
+                    if (code === 0) {
+                        subscriber.complete();
+                    } else {
+                        subscriber.error(
+                            new Error(
+                                `kubectl returned status code ${code ?? 1}: ${Buffer.concat(stderr).toString("utf8")}`,
+                            ),
+                        );
+                    }
+                });
+                child.stdin?.end();
+            } catch (error) {
+                fail(error instanceof Error ? error : new Error(String(error)));
+            }
+
+            return stop;
+        });
+
+        return new OutputStream(() => {
+            outputDisposed = true;
+            stop();
+        }, lines);
     }
 }
 

@@ -3,10 +3,11 @@ import { Errorable, failed, getErrorMessage, map } from "./errorable";
 import { OutputStream } from "./commands";
 import { Observable, concat, of } from "rxjs";
 import { NonZeroExitCodeBehaviour } from "./shell";
+import * as path from "path";
 import * as vscode from "vscode";
 import { l10n } from "vscode";
 import { getKubectlSettings, resolveKubectlInvocation } from "./kubectlExecutable";
-import { kubectlProcessRunner } from "./kubectlProcess";
+import { kubectlEnv, kubectlProcessRunner } from "./kubectlProcess";
 
 export { kubectlEnv, MAX_KUBECTL_OUTPUT_BYTES } from "./kubectlProcess";
 
@@ -87,6 +88,75 @@ export async function invokeKubectlCommandArgs(
             error: `Error running "${description}":\n${sensitive ? hidden : getErrorMessage(e)}`,
         };
     }
+}
+
+export async function invokeKubectlPluginCommandArgs(
+    pluginPath: string,
+    kubeConfigFile: string,
+    args: string[],
+): Promise<Errorable<KubectlV1.ShellResult>> {
+    const description = `${pluginPath} ${args.join(" ")}`;
+
+    try {
+        const result = await kubectlProcessRunner.execute(
+            pluginInvocation(pluginPath, kubeConfigFile, args),
+            undefined,
+            createAuthPromptMonitor(),
+        );
+        if (result.code !== 0) {
+            return {
+                succeeded: false,
+                error: `The command "${description}" returned status code ${result.code}\nError: ${result.stderr}`,
+            };
+        }
+        return { succeeded: true, result };
+    } catch (error) {
+        return { succeeded: false, error: `Error running "${description}":\n${getErrorMessage(error)}` };
+    }
+}
+
+export async function streamKubectlPluginOutput(
+    pluginPath: string,
+    kubeConfigFile: string,
+    args: string[],
+): Promise<Errorable<OutputStream>> {
+    try {
+        return {
+            succeeded: true,
+            result: kubectlProcessRunner.observe(
+                pluginInvocation(pluginPath, kubeConfigFile, args),
+                createAuthPromptMonitor(),
+            ),
+        };
+    } catch (error) {
+        return {
+            succeeded: false,
+            error: `Failed to run '${pluginPath} ${args.join(" ")}': ${getErrorMessage(error)}`,
+        };
+    }
+}
+
+function pluginInvocation(pluginPath: string, kubeConfigFile: string, args: string[]) {
+    const settings = getKubectlSettings();
+    if (settings.useWsl) {
+        throw new Error("Verified kubectl plugin execution is not supported with WSL enabled.");
+    }
+    const pathsApi = settings.platform === "win32" ? path.win32 : path.posix;
+    if (!pathsApi.isAbsolute(pluginPath)) {
+        throw new Error("The kubectl plugin path must be absolute.");
+    }
+    if (settings.platform === "win32" && /\.(cmd|bat)$/i.test(pluginPath)) {
+        throw new Error("The kubectl plugin path must reference an executable, not a command script.");
+    }
+    const separator = args.indexOf("--");
+    const at = separator === -1 ? args.length : separator;
+    const fullArgs = [...args.slice(0, at), "--kubeconfig", kubeConfigFile, ...args.slice(at)];
+    return {
+        executable: pluginPath,
+        args: fullArgs,
+        cwd: settings.cwd,
+        env: kubectlEnv(pluginPath, { ...settings.env, KUBECONFIG: kubeConfigFile }, settings.platform),
+    };
 }
 
 /** Display only, never a command to execute. */
