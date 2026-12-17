@@ -260,6 +260,185 @@ describe("binary download integrity", () => {
 });
 
 describe("binary download archive extraction", () => {
+    for (const archiveExtension of ["zip", "tar.gz"]) {
+        for (const partialReceipt of [false, true]) {
+            it(`rolls back a ${archiveExtension} install when receipt writing fails ${partialReceipt ? "after a partial write" : "before writing"} and retries successfully`, async () => {
+                const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-receipt-failure-"));
+                const toolName = `receipt-test-${randomUUID()}`;
+                const toolFolder = path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
+                const binaryFolder = path.join(toolFolder, "v1.0.0");
+                const binaryPath = path.join(binaryFolder, "tool");
+                const receiptPath = `${binaryPath}.integrity.json`;
+
+                try {
+                    // ZIP_STORED fixture containing bin/tool with contents "trusted tool".
+                    let archive = Buffer.from(
+                        "UEsDBBQAAAAAAAAAIVC3WR6BDAAAAAwAAAAIAAAAYmluL3Rvb2x0cnVzdGVkIHRvb2xQSwECFAMUAAAAAAAAACFQt1kegQwAAAAMAAAACAAAAAAAAAAAAAAAgAEAAAAAYmluL3Rvb2xQSwUGAAAAAAEAAQA2AAAAMgAAAAAA",
+                        "base64",
+                    );
+                    if (archiveExtension === "tar.gz") {
+                        const archivePath = path.join(tempDirectory, "tool.tar.gz");
+                        await create({ file: archivePath, gzip: true }, [
+                            new WriteEntry({ path: "bin/tool" }, "trusted tool"),
+                        ]);
+                        archive = await fs.readFile(archivePath);
+                    }
+                    const downloadTo = sinon.stub(download, "to").callsFake(async (_url, destination) => {
+                        await fs.mkdir(path.dirname(destination), { recursive: true });
+                        await fs.writeFile(destination, archive);
+                        return { succeeded: true, result: null };
+                    });
+                    const writeFile = fsSync.writeFileSync;
+                    const receiptWrite = sinon.stub(fsSync, "writeFileSync").callsFake((file, data, options) => {
+                        if (file !== receiptPath) {
+                            return writeFile(file, data, options);
+                        }
+                        assert.strictEqual(fsSync.readFileSync(binaryPath, "utf8"), "trusted tool");
+                        if (partialReceipt) {
+                            writeFile(file, '{"archiveSha256":', options);
+                        }
+                        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+                    });
+                    const spec = {
+                        downloadUrl: `https://example.invalid/tool.${archiveExtension}`,
+                        isCompressed: true as const,
+                        pathToBinaryInArchive: "bin/tool",
+                        expectedSha256: createHash("sha256").update(archive).digest("hex"),
+                    };
+
+                    const first = await getToolBinaryPath(toolName, "v1.0.0", "tool", spec);
+
+                    assert.ok(!first.succeeded);
+                    assert.match(first.error, /ENOSPC/);
+                    sinon.assert.calledOnce(receiptWrite);
+                    assert.deepStrictEqual(await fs.readdir(binaryFolder), []);
+                    assert.deepStrictEqual(await fs.readdir(path.join(toolFolder, "download")), []);
+
+                    receiptWrite.restore();
+                    const retry = await getToolBinaryPath(toolName, "v1.0.0", "tool", spec);
+                    assert.ok(retry.succeeded, retry.succeeded ? "" : retry.error);
+                    assert.strictEqual(await fs.readFile(retry.result, "utf8"), "trusted tool");
+                    assert.deepStrictEqual(JSON.parse(await fs.readFile(receiptPath, "utf8")), {
+                        archiveSha256: spec.expectedSha256,
+                        binarySha256: createHash("sha256").update("trusted tool").digest("hex"),
+                    });
+                    sinon.assert.calledTwice(downloadTo);
+                    const cached = await getToolBinaryPath(toolName, "v1.0.0", "tool", spec);
+                    assert.deepStrictEqual(cached, retry);
+                    sinon.assert.calledTwice(downloadTo);
+                } finally {
+                    sinon.restore();
+                    await fs.rm(toolFolder, { recursive: true, force: true });
+                    await fs.rm(tempDirectory, { recursive: true, force: true });
+                }
+            });
+        }
+    }
+
+    it("verifies an archive before extraction and invalidates unverified or tampered caches", async () => {
+        const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-verified-archive-"));
+        const archivePath = path.join(tempDirectory, "tool.tar.gz");
+        const toolName = `archive-checksum-test-${randomUUID()}`;
+        const toolFolder = path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
+        const binaryPath = path.join(toolFolder, "v1.0.0", "tool");
+        let requestCount = 0;
+
+        await create({ file: archivePath, gzip: true }, [new WriteEntry({ path: "bin/tool" }, "trusted tool")]);
+        const archive = await fs.readFile(archivePath);
+        const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+        const server = createServer((_request, response) => {
+            requestCount += 1;
+            response.writeHead(200);
+            response.end(archive);
+        });
+
+        try {
+            await fs.mkdir(path.dirname(binaryPath), { recursive: true });
+            await fs.writeFile(binaryPath, "legacy unverified tool");
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const address = server.address();
+            assert.ok(address && typeof address !== "string");
+            const downloadSpec = {
+                downloadUrl: `http://127.0.0.1:${address.port}/tool.tar.gz`,
+                isCompressed: true as const,
+                pathToBinaryInArchive: "bin/tool",
+                expectedSha256: archiveSha256,
+            };
+
+            const first = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(first.succeeded, first.succeeded ? "" : first.error);
+            assert.strictEqual(await fs.readFile(first.result, "utf8"), "trusted tool");
+            assert.strictEqual(requestCount, 1);
+
+            const integrity = JSON.parse(await fs.readFile(`${first.result}.integrity.json`, "utf8")) as {
+                archiveSha256: string;
+                binarySha256: string;
+            };
+            assert.strictEqual(integrity.archiveSha256, archiveSha256);
+            assert.strictEqual(integrity.binarySha256, createHash("sha256").update("trusted tool").digest("hex"));
+
+            const cached = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(cached.succeeded, cached.succeeded ? "" : cached.error);
+            assert.strictEqual(requestCount, 1);
+
+            await fs.writeFile(
+                `${first.result}.integrity.json`,
+                JSON.stringify({ archiveSha256, binarySha256: "not-a-digest" }),
+            );
+            const repairedReceipt = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(repairedReceipt.succeeded, repairedReceipt.succeeded ? "" : repairedReceipt.error);
+            assert.strictEqual(await fs.readFile(repairedReceipt.result, "utf8"), "trusted tool");
+            assert.strictEqual(requestCount, 2);
+
+            await fs.writeFile(first.result, "tampered tool");
+            const repaired = await getToolBinaryPath(toolName, "v1.0.0", "tool", downloadSpec);
+            assert.ok(repaired.succeeded, repaired.succeeded ? "" : repaired.error);
+            assert.strictEqual(await fs.readFile(repaired.result, "utf8"), "trusted tool");
+            assert.strictEqual(requestCount, 3);
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+            await fs.rm(toolFolder, { recursive: true, force: true });
+            await fs.rm(tempDirectory, { recursive: true, force: true });
+        }
+    });
+
+    it("rejects an archive that does not match its expected SHA-256 digest", async () => {
+        const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-rejected-archive-"));
+        const archivePath = path.join(tempDirectory, "tool.tar.gz");
+        const toolName = `archive-checksum-test-${randomUUID()}`;
+        const toolFolder = path.join(os.homedir(), ".vs-kubernetes", "tools", toolName);
+        const binaryPath = path.join(toolFolder, "v1.0.0", "tool");
+
+        await create({ file: archivePath, gzip: true }, [new WriteEntry({ path: "bin/tool" }, "untrusted tool")]);
+        const archive = await fs.readFile(archivePath);
+        const server = createServer((_request, response) => {
+            response.writeHead(200);
+            response.end(archive);
+        });
+
+        try {
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const address = server.address();
+            assert.ok(address && typeof address !== "string");
+
+            const result = await getToolBinaryPath(toolName, "v1.0.0", "tool", {
+                downloadUrl: `http://127.0.0.1:${address.port}/tool.tar.gz`,
+                isCompressed: true,
+                pathToBinaryInArchive: "bin/tool",
+                expectedSha256: "0".repeat(64),
+            });
+
+            assert.ok(!result.succeeded);
+            assert.match(result.error, /archive failed SHA-256 verification/);
+            await assert.rejects(fs.access(binaryPath));
+            await assert.rejects(fs.access(`${binaryPath}.integrity.json`));
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+            await fs.rm(toolFolder, { recursive: true, force: true });
+            await fs.rm(tempDirectory, { recursive: true, force: true });
+        }
+    });
+
     it("extracts only the first matching file from a gzipped tarball", async () => {
         const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "aks-tar-v8-"));
         const archivePath = path.join(tempDirectory, "tool.tar.gz");
