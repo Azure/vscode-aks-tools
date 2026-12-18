@@ -415,6 +415,7 @@ async function downloadTool(
     const downloadFilePath = isArchive(downloadSpec)
         ? path.join(downloadFolder, `${operationId}-${downloadFileName}`)
         : partialFilePath;
+    const cleanupPaths = new Set([downloadFilePath, partialFilePath]);
     let result: Errorable<string>;
 
     try {
@@ -441,6 +442,10 @@ async function downloadTool(
             fs.chmodSync(partialFilePath, "0755");
             await moveFile(partialFilePath, binaryFilePath);
             if (isArchive(downloadSpec) && downloadSpec.expectedSha256) {
+                // The install is incomplete until its receipt is written. Roll back
+                // both final paths if hashing or writing the receipt fails.
+                cleanupPaths.add(binaryFilePath);
+                cleanupPaths.add(integrityFilePath);
                 fs.writeFileSync(
                     integrityFilePath,
                     `${JSON.stringify({
@@ -449,6 +454,8 @@ async function downloadTool(
                     })}\n`,
                     { encoding: "utf8", mode: 0o600 },
                 );
+                cleanupPaths.delete(binaryFilePath);
+                cleanupPaths.delete(integrityFilePath);
             }
             result = { succeeded: true, result: binaryFilePath };
         }
@@ -460,7 +467,7 @@ async function downloadTool(
     }
 
     const cleanupErrors: string[] = [];
-    for (const temporaryFilePath of new Set([downloadFilePath, partialFilePath])) {
+    for (const temporaryFilePath of cleanupPaths) {
         try {
             fs.rmSync(temporaryFilePath, { force: true });
         } catch (error) {
