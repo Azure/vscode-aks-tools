@@ -68,6 +68,9 @@ describe("Cluster-supplied name boundaries", () => {
         });
 
         it("uses the verified plugin path for streaming gadget commands", async () => {
+            sinon.stub(vscode.workspace, "getConfiguration").returns({
+                get: () => "v9.8.7",
+            } as unknown as vscode.WorkspaceConfiguration);
             const output = new OutputStream(() => {}, of("{}"));
             const streamPlugin = sinon
                 .stub(kubectlModule, "streamKubectlPluginOutput")
@@ -82,7 +85,7 @@ describe("Cluster-supplied name boundaries", () => {
             assert.ok(result.succeeded, result.succeeded ? "" : result.error);
             sinon.assert.calledOnceWithExactly(streamPlugin, "/tools/kubectl-gadget", "/tmp/kubeconfig", [
                 "run",
-                "trace_dns:v0.53.2",
+                "trace_dns:v9.8.7",
                 "-o",
                 "json",
             ]);

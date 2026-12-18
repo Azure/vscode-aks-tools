@@ -9,6 +9,39 @@ export type GitHubReleaseSource = {
 
 const releaseMetadataTimeoutMs = 30_000;
 
+/** Session-local pins: only validated digests survive; failed requests can be retried. */
+export function createGitHubReleaseAssetSha256Cache(): typeof getGitHubReleaseAssetSha256 {
+    const requests = new Map<string, Promise<Errorable<string>>>();
+    return async (source, releaseTag, assetFilename, downloadUrl, timeoutMs) => {
+        // Validate even on a cache hit so a different URL cannot reuse a trusted digest.
+        const expectedUrl = getGitHubReleaseDownloadUrl(source, releaseTag, assetFilename);
+        if (failed(expectedUrl)) {
+            return expectedUrl;
+        }
+        if (downloadUrl !== expectedUrl.result) {
+            return { succeeded: false, error: `${source.displayName} release URL is invalid.` };
+        }
+        const key = JSON.stringify([source.owner, source.repository, releaseTag, assetFilename]);
+        const existing = requests.get(key);
+        if (existing) {
+            return await existing;
+        }
+
+        const request = getGitHubReleaseAssetSha256(source, releaseTag, assetFilename, downloadUrl, timeoutMs);
+        requests.set(key, request);
+        try {
+            const result = await request;
+            if (failed(result)) {
+                requests.delete(key);
+            }
+            return result;
+        } catch (error) {
+            requests.delete(key);
+            throw error;
+        }
+    };
+}
+
 function getRateLimitDetail(response: Response): string {
     const remaining = response.headers.get("x-ratelimit-remaining");
     const retryAfter = response.headers.get("retry-after");

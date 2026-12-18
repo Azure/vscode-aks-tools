@@ -162,9 +162,12 @@ export class InspektorGadgetDataProvider implements PanelDataProvider<"gadget"> 
     ): Promise<void> {
         const outputItemsHandler = (items: TraceOutputItem[]) => webview.postRunTraceResponse({ traceId, items });
 
-        await this.traceWatcher.watch(args, outputItemsHandler, (e) =>
+        const result = await this.traceWatcher.watch(args, outputItemsHandler, (e) =>
             vscode.window.showErrorMessage(getErrorMessage(e)),
         );
+        if (failed(result)) {
+            vscode.window.showErrorMessage(result.error);
+        }
     }
 
     private async handleRunBlockingTraceRequest(

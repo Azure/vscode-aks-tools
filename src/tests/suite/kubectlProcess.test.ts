@@ -3,6 +3,7 @@ import childProcess, { ChildProcess } from "child_process";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import * as sinon from "sinon";
+import { map, take } from "rxjs";
 import { KubectlInvocation, KubectlProcessRunner, MAX_KUBECTL_OUTPUT_BYTES } from "../../commands/utils/kubectlProcess";
 
 function fixture() {
@@ -328,7 +329,7 @@ describe("AKS streaming kubectl process runner", () => {
             stream.lines.subscribe({ next: (line) => lines.push(line), error: reject, complete: resolve });
         });
 
-        const output = Buffer.from("first\r\nhéllo\ntail");
+        const output = Buffer.from("first\r\nhéllo\ntail\r");
         const split = output.indexOf(Buffer.from("é")) + 1;
         child.stdout.write(output.subarray(0, split));
         child.stdout.write(output.subarray(split));
@@ -338,6 +339,8 @@ describe("AKS streaming kubectl process runner", () => {
         assert.deepStrictEqual(lines, ["first", "héllo", "tail"]);
         sinon.assert.calledOnce(spawn);
         assert.strictEqual(spawn.firstCall.args[2]?.shell, false);
+        assert.deepStrictEqual(spawn.firstCall.args[2]?.stdio, ["ignore", "pipe", "pipe"]);
+        assert.strictEqual(child.stdin.writableEnded, false);
         stream.dispose();
         runner.dispose();
     });
@@ -360,13 +363,18 @@ describe("AKS streaming kubectl process runner", () => {
         const { child, process } = fixture();
         sinon.stub(childProcess, "spawn").returns(process);
         const stream = runner.observe(invocation());
-        const failure = new Promise<unknown>((resolve) => stream.lines.subscribe({ error: resolve }));
+        const next = sinon.spy();
+        const failure = new Promise<unknown>((resolve) =>
+            stream.lines.pipe(map((line) => JSON.parse(line))).subscribe({ next, error: resolve }),
+        );
+        child.stdout.write('{"partial":');
         child.stderr.write("Forbidden");
         child.emit("close", 7, null);
 
         const error = await failure;
 
         assert.match(String(error), /status code 7: Forbidden/);
+        sinon.assert.notCalled(next);
         stream.dispose();
         runner.dispose();
     });
@@ -421,6 +429,34 @@ describe("AKS streaming kubectl process runner", () => {
         child.emit("close", 0, null);
         await completed;
         sinon.assert.calledOnceWithExactly(monitor.onExit, 0);
+        stream.dispose();
+        runner.dispose();
+    });
+
+    it("stops draining a chunk when the subscriber cancels", () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        sinon.stub(childProcess, "spawn").returns(process);
+        const stream = runner.observe(invocation());
+        const next = sinon.spy();
+        stream.lines.pipe(take(1)).subscribe(next);
+        child.stdout.write("first\nsecond\n");
+        sinon.assert.calledOnceWithExactly(next, "first");
+        sinon.assert.calledOnceWithExactly(child.kill, "SIGKILL");
+        stream.dispose();
+        runner.dispose();
+    });
+
+    it("handles repeated process errors without an unhandled error event", async () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        sinon.stub(childProcess, "spawn").returns(process);
+        const stream = runner.observe(invocation());
+        const error = sinon.spy();
+        stream.lines.subscribe({ error });
+        child.emit("error", new Error("spawn failed"));
+        assert.doesNotThrow(() => child.emit("error", new Error("kill failed")));
+        sinon.assert.calledOnce(error);
         stream.dispose();
         runner.dispose();
     });

@@ -1,7 +1,6 @@
 import { APIAvailable, KubectlV1 } from "vscode-kubernetes-tools-api";
 import { Errorable, failed, getErrorMessage, map } from "./errorable";
 import { OutputStream } from "./commands";
-import { Observable, concat, of } from "rxjs";
 import { NonZeroExitCodeBehaviour } from "./shell";
 import * as path from "path";
 import * as vscode from "vscode";
@@ -310,61 +309,6 @@ export async function getResources<T>(
 
 interface K8sList<T> {
     items: T[];
-}
-
-export async function streamKubectlOutput(
-    kubectl: APIAvailable<KubectlV1>,
-    kubeConfigFile: string,
-    kubectlArgs: string[],
-): Promise<Errorable<OutputStream>> {
-    const kubectlInternal = asInternal(kubectl.api);
-    if (failed(kubectlInternal)) {
-        return kubectlInternal;
-    }
-
-    // If part of the command is a plugin, the kubeconfig argument must be placed after that,
-    // so we add it at the end here.
-    const args = [...kubectlArgs, "--kubeconfig", kubeConfigFile];
-    const runningProcess = await kubectlInternal.result.observeCommand(args);
-
-    return new Promise<Errorable<OutputStream>>((resolve) => {
-        // Wait until there's some output or an error before completing
-        let running = false;
-        runningProcess.lines.subscribe({
-            next: (line) => {
-                if (!running) {
-                    running = true;
-                    const observable = concat(of(line), runningProcess.lines);
-                    const disposable = new OutputStream(() => runningProcess.terminate(), observable);
-                    resolve({ succeeded: true, result: disposable });
-                }
-            },
-            error: (e) =>
-                resolve({
-                    succeeded: false,
-                    error: `Failed to run 'kubectl ${args.join(" ")}': ${getErrorMessage(e)}`,
-                }),
-            complete: () => resolve({ succeeded: true, result: new OutputStream(() => {}, new Observable()) }),
-        });
-    });
-}
-
-function asInternal(api: KubectlV1): Errorable<KubectlInternal> {
-    if (!("kubectl" in api)) {
-        return { succeeded: false, error: "Internal kubectl property not available in KubectlV1 API." };
-    }
-
-    const result = api.kubectl as KubectlInternal;
-    return { succeeded: true, result };
-}
-
-interface KubectlInternal {
-    observeCommand(args: string[]): Promise<RunningProcess>;
-}
-
-interface RunningProcess {
-    readonly lines: Observable<string>;
-    terminate(): void;
 }
 
 /**

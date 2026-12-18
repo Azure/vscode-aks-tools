@@ -212,7 +212,7 @@ export class KubectlProcessRunner {
             const emitLines = (text: string) => {
                 pendingLine += text;
                 let newlineIndex = pendingLine.indexOf("\n");
-                while (newlineIndex !== -1) {
+                while (!settled && !subscriber.closed && newlineIndex !== -1) {
                     const line = pendingLine.slice(0, newlineIndex).replace(/\r$/, "");
                     if (Buffer.byteLength(line) > MAX_KUBECTL_OUTPUT_BYTES) {
                         fail(
@@ -236,8 +236,9 @@ export class KubectlProcessRunner {
                     env: invocation.env,
                     shell: false,
                     windowsHide: true,
+                    stdio: ["ignore", "pipe", "pipe"],
                 });
-                child.once("error", fail);
+                child.on("error", fail);
                 child.stdout?.on("data", (data: Buffer | string) => {
                     if (!settled) {
                         emitLines(decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(data)));
@@ -265,26 +266,25 @@ export class KubectlProcessRunner {
                         return;
                     }
                     monitor?.onExit(code);
+                    if (code !== 0) {
+                        fail(
+                            new Error(
+                                `kubectl returned status code ${code ?? 1}: ${Buffer.concat(stderr).toString("utf8")}`,
+                            ),
+                        );
+                        return;
+                    }
                     emitLines(decoder.end());
                     if (settled) {
                         return;
                     }
                     if (pendingLine) {
-                        subscriber.next(pendingLine);
+                        subscriber.next(pendingLine.replace(/\r$/, ""));
                     }
                     settled = true;
                     this.pending.delete(stop);
-                    if (code === 0) {
-                        subscriber.complete();
-                    } else {
-                        subscriber.error(
-                            new Error(
-                                `kubectl returned status code ${code ?? 1}: ${Buffer.concat(stderr).toString("utf8")}`,
-                            ),
-                        );
-                    }
+                    subscriber.complete();
                 });
-                child.stdin?.end();
             } catch (error) {
                 fail(error instanceof Error ? error : new Error(String(error)));
             }

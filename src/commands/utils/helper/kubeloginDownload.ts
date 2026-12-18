@@ -5,7 +5,7 @@ import { getKubeloginConfig } from "../config";
 import { Errorable, failed } from "../errorable";
 import { getToolBinaryPath } from "./binaryDownloadHelper";
 import {
-    getGitHubReleaseAssetSha256,
+    createGitHubReleaseAssetSha256Cache,
     getGitHubReleaseDownloadUrl,
     GitHubReleaseSource,
 } from "./githubReleaseDownloadHelper";
@@ -15,6 +15,10 @@ const kubeloginReleaseSource: GitHubReleaseSource = {
     repository: "kubelogin",
     displayName: "kubelogin",
 };
+
+// Kubeconfig creation calls this helper for every AAD cluster operation. Pin the
+// verified digest for this extension-host session, but still verify cached bytes.
+const getKubeloginReleaseSha256 = createGitHubReleaseAssetSha256Cache();
 
 async function getLatestKubeloginReleaseTag() {
     const kubeloginConfig = getKubeloginConfig();
@@ -37,7 +41,7 @@ export async function getKubeloginBinaryPath(): Promise<Errorable<string>> {
     if (failed(downloadUrl)) {
         return downloadUrl;
     }
-    const expectedSha256 = await getGitHubReleaseAssetSha256(
+    const expectedSha256 = await getKubeloginReleaseSha256(
         kubeloginReleaseSource,
         releaseTag,
         archiveFilename,

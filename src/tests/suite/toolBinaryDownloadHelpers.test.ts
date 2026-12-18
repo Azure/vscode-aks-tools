@@ -110,7 +110,7 @@ describe("Tool binary downloads", () => {
         const digest = "c".repeat(64);
         const config = { get: () => releaseTag } as unknown as vscode.WorkspaceConfiguration;
         sinon.stub(vscode.workspace, "getConfiguration").returns(config);
-        sinon.stub(globalThis, "fetch").resolves(
+        const fetchRelease = sinon.stub(globalThis, "fetch").resolves(
             new Response(
                 JSON.stringify({
                     tag_name: releaseTag,
@@ -137,6 +137,12 @@ describe("Tool binary downloads", () => {
             pathToBinaryInArchive: archiveBinaryPath,
             expectedSha256: digest,
         });
+        fetchRelease.rejects(new Error("offline"));
+        assert.deepStrictEqual(await getKubeloginBinaryPath(), result);
+        sinon.assert.calledOnce(fetchRelease);
+        // The metadata cache must not skip the downloader's cached-byte verification.
+        sinon.assert.calledTwice(getToolBinaryPath);
+        assert.deepStrictEqual(getToolBinaryPath.secondCall.args, getToolBinaryPath.firstCall.args);
     });
 
     it("passes the official kubectl-gadget archive digest to the shared downloader", async () => {
