@@ -29,6 +29,7 @@ export function getCreateClusterScenarios() {
     const initialState: InitialState = {
         subscriptionId: "7f9c8a5b-3e9d-4f1c-8c0f-6a3b2a0d2e7c",
         subscriptionName: "Test Sub",
+        portalCreateUrl: "https://portal.azure.com/#create/microsoft.aks",
     };
 
     function getMessageHandler(webview: MessageSink<ToWebViewMsgDef>): MessageHandler<ToVsCodeMsgDef> {
