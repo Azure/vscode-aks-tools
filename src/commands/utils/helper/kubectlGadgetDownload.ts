@@ -3,6 +3,17 @@ import * as os from "os";
 import { getKubectlGadgetConfig } from "../config";
 import { Errorable, failed } from "../errorable";
 import { getToolBinaryPath } from "./binaryDownloadHelper";
+import {
+    getGitHubReleaseAssetSha256,
+    getGitHubReleaseDownloadUrl,
+    GitHubReleaseSource,
+} from "./githubReleaseDownloadHelper";
+
+const kubectlGadgetReleaseSource: GitHubReleaseSource = {
+    owner: "inspektor-gadget",
+    repository: "inspektor-gadget",
+    displayName: "kubectl-gadget",
+};
 
 async function getLatestKubectlGadgetReleaseTag() {
     const kubegadgetConfig = getKubectlGadgetConfig();
@@ -21,7 +32,19 @@ export async function getKubectlGadgetBinaryPath(): Promise<Errorable<string>> {
     }
 
     const archiveFilename = getArchiveFilename(releaseTag);
-    const downloadUrl = `https://github.com/inspektor-gadget/inspektor-gadget/releases/download/${releaseTag}/${archiveFilename}`;
+    const downloadUrl = getGitHubReleaseDownloadUrl(kubectlGadgetReleaseSource, releaseTag, archiveFilename);
+    if (failed(downloadUrl)) {
+        return downloadUrl;
+    }
+    const expectedSha256 = await getGitHubReleaseAssetSha256(
+        kubectlGadgetReleaseSource,
+        releaseTag,
+        archiveFilename,
+        downloadUrl.result,
+    );
+    if (failed(expectedSha256)) {
+        return expectedSha256;
+    }
     const pathToBinaryInArchive = getBinaryFilename();
 
     // The plugin requires an '.exe' extension on Windows, but it doesn't have that in the archive
@@ -29,9 +52,10 @@ export async function getKubectlGadgetBinaryPath(): Promise<Errorable<string>> {
     const binaryFilename = getBinaryFilename();
 
     return await getToolBinaryPath("kubectl-gadget", releaseTag, binaryFilename, {
-        downloadUrl,
+        downloadUrl: downloadUrl.result,
         isCompressed: true,
         pathToBinaryInArchive,
+        expectedSha256: expectedSha256.result,
     });
 }
 

@@ -8,6 +8,8 @@ import { NamespaceSelection } from "../../webview-contract/webviewDefinitions/in
 import { getAzureServiceResourceTypes } from "../../tree/azureResourceNodeContributor";
 import * as vscode from "vscode";
 import { createCurlPodArgs, getClusterIP } from "../../panels/utilities/KaitoHelpers";
+import { OutputStream } from "../../commands/utils/commands";
+import { of } from "rxjs";
 
 /**
  * Guards the boundaries where names served by a cluster's API server enter the
@@ -45,10 +47,51 @@ describe("Cluster-supplied name boundaries", () => {
     });
 
     function operations() {
-        return new KubectlClusterOperations(fakeKubectl, clusterInfo, "/tmp/kubeconfig");
+        return new KubectlClusterOperations(fakeKubectl, clusterInfo, "/tmp/kubeconfig", "/tools/kubectl-gadget");
     }
 
     describe("Inspektor Gadget", () => {
+        it("uses the verified plugin path for one-shot gadget commands", async () => {
+            const invokePlugin = sinon.stub(kubectlModule, "invokeKubectlPluginCommandArgs").resolves({
+                succeeded: true,
+                result: {
+                    code: 0,
+                    stdout: "Client version: v0.53.2\nServer version: v0.53.2\n",
+                    stderr: "",
+                },
+            });
+
+            const result = await operations().getGadgetVersion();
+
+            assert.ok(result.succeeded, result.succeeded ? "" : result.error);
+            sinon.assert.calledOnceWithExactly(invokePlugin, "/tools/kubectl-gadget", "/tmp/kubeconfig", ["version"]);
+        });
+
+        it("uses the verified plugin path for streaming gadget commands", async () => {
+            sinon.stub(vscode.workspace, "getConfiguration").returns({
+                get: () => "v9.8.7",
+            } as unknown as vscode.WorkspaceConfiguration);
+            const output = new OutputStream(() => {}, of("{}"));
+            const streamPlugin = sinon
+                .stub(kubectlModule, "streamKubectlPluginOutput")
+                .resolves({ succeeded: true, result: output });
+
+            const result = await operations().watchTrace({
+                gadgetCategory: "trace",
+                gadgetResource: "dns",
+                filters: { namespace: NamespaceSelection.Default },
+            });
+
+            assert.ok(result.succeeded, result.succeeded ? "" : result.error);
+            sinon.assert.calledOnceWithExactly(streamPlugin, "/tools/kubectl-gadget", "/tmp/kubeconfig", [
+                "run",
+                "trace_dns:v9.8.7",
+                "-o",
+                "json",
+            ]);
+            output.dispose();
+        });
+
         it("refuses a hostile node name served by the API server", async () => {
             stubKubectlStdout(resourceList(["aks-node-1", hostileNode, "aks-node-3"]));
 

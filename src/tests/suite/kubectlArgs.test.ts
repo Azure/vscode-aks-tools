@@ -13,9 +13,11 @@ import {
     describeKubectlCommand,
     getExecOutput,
     invokeKubectlCommandArgs,
+    invokeKubectlPluginCommandArgs,
     kubectlEnv,
     MAX_KUBECTL_OUTPUT_BYTES,
     parseKubectlCommandArgs,
+    streamKubectlPluginOutput,
 } from "../../commands/utils/kubectl";
 import { kubectlExecutablePath } from "../../commands/utils/kubectlExecutable";
 import { NonZeroExitCodeBehaviour } from "../../commands/utils/shell";
@@ -272,6 +274,82 @@ describe("invokeKubectlCommandArgs", () => {
         assert.ok(killed, "kubectl should be stopped");
         assert.ok(!result.succeeded);
         assert.ok(result.error.includes("exceeded"), result.error);
+    });
+});
+
+describe("verified kubectl plugin execution", () => {
+    afterEach(() => sinon.restore());
+
+    function pluginPath() {
+        return process.platform === "win32" ? "C:\\trusted\\kubectl-gadget.exe" : "/trusted/kubectl-gadget";
+    }
+
+    it("executes the absolute verified plugin instead of resolving a PATH entry", async () => {
+        configureKubectl(process.execPath);
+        const spawn = sinon
+            .stub(childProcess, "spawn")
+            .returns(fakeChildProcess("ok", "", 0) as unknown as childProcess.ChildProcess);
+
+        const result = await invokeKubectlPluginCommandArgs(pluginPath(), "/tmp/kubeconfig", ["version"]);
+
+        assert.ok(result.succeeded, result.succeeded ? "" : result.error);
+        assert.strictEqual(spawn.firstCall.args[0], pluginPath());
+        assert.deepStrictEqual(spawn.firstCall.args[1], ["version", "--kubeconfig", "/tmp/kubeconfig"]);
+        assert.strictEqual(spawn.firstCall.args[2]?.shell, false);
+    });
+
+    it("streams output from the absolute verified plugin", async () => {
+        configureKubectl(process.execPath);
+        const spawn = sinon
+            .stub(childProcess, "spawn")
+            .returns(
+                fakeChildProcess(
+                    [Buffer.from("first\nsec"), Buffer.from("ond\n")],
+                    "",
+                    0,
+                ) as unknown as childProcess.ChildProcess,
+            );
+
+        const result = await streamKubectlPluginOutput(pluginPath(), "/tmp/kubeconfig", ["run", "trace_dns:v1"]);
+        assert.ok(result.succeeded, result.succeeded ? "" : result.error);
+        const lines: string[] = [];
+        await new Promise<void>((resolve, reject) => {
+            result.result.lines.subscribe({ next: (line) => lines.push(line), error: reject, complete: resolve });
+        });
+
+        assert.deepStrictEqual(lines, ["first", "second"]);
+        assert.strictEqual(spawn.firstCall.args[0], pluginPath());
+        assert.deepStrictEqual(spawn.firstCall.args[1], ["run", "trace_dns:v1", "--kubeconfig", "/tmp/kubeconfig"]);
+        result.result.dispose();
+    });
+
+    it("rejects relative plugin paths before spawning", async () => {
+        configureKubectl(process.execPath);
+        const spawn = sinon.stub(childProcess, "spawn");
+
+        const result = await invokeKubectlPluginCommandArgs("kubectl-gadget", "/tmp/kubeconfig", ["version"]);
+
+        assert.ok(!result.succeeded);
+        assert.match(result.error, /must be absolute/);
+        sinon.assert.notCalled(spawn);
+    });
+
+    it("fails closed instead of mixing a verified Windows plugin with WSL kubectl", async () => {
+        sinon.stub(process, "platform").value("win32");
+        const config = {
+            get: (key: string, fallback: unknown) => (key === "vs-kubernetes" ? { "use-wsl": true } : fallback),
+            inspect: () => undefined,
+        } as unknown as vscode.WorkspaceConfiguration;
+        sinon.stub(vscode.workspace, "getConfiguration").returns(config);
+        const spawn = sinon.stub(childProcess, "spawn");
+
+        const result = await invokeKubectlPluginCommandArgs("C:\\trusted\\kubectl-gadget.exe", "C:\\temp\\kubeconfig", [
+            "version",
+        ]);
+
+        assert.ok(!result.succeeded);
+        assert.match(result.error, /not supported with WSL/);
+        sinon.assert.notCalled(spawn);
     });
 });
 

@@ -3,6 +3,7 @@ import childProcess, { ChildProcess } from "child_process";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import * as sinon from "sinon";
+import { map, take } from "rxjs";
 import { KubectlInvocation, KubectlProcessRunner, MAX_KUBECTL_OUTPUT_BYTES } from "../../commands/utils/kubectlProcess";
 
 function fixture() {
@@ -310,6 +311,153 @@ describe("AKS one-shot kubectl process runner", () => {
         child.emit("close", 0);
         await pending;
         sinon.assert.calledOnceWithExactly(monitor.onExit, 0);
+        runner.dispose();
+    });
+});
+
+describe("AKS streaming kubectl process runner", () => {
+    afterEach(() => sinon.restore());
+
+    it("starts on subscription, preserves lines, and completes on exit", async () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        const spawn = sinon.stub(childProcess, "spawn").returns(process);
+        const stream = runner.observe(invocation(["gadget", "run"]));
+        sinon.assert.notCalled(spawn);
+        const lines: string[] = [];
+        const completed = new Promise<void>((resolve, reject) => {
+            stream.lines.subscribe({ next: (line) => lines.push(line), error: reject, complete: resolve });
+        });
+
+        const output = Buffer.from("first\r\nhéllo\ntail\r");
+        const split = output.indexOf(Buffer.from("é")) + 1;
+        child.stdout.write(output.subarray(0, split));
+        child.stdout.write(output.subarray(split));
+        child.emit("close", 0, null);
+        await completed;
+
+        assert.deepStrictEqual(lines, ["first", "héllo", "tail"]);
+        sinon.assert.calledOnce(spawn);
+        assert.strictEqual(spawn.firstCall.args[2]?.shell, false);
+        assert.deepStrictEqual(spawn.firstCall.args[2]?.stdio, ["ignore", "pipe", "pipe"]);
+        assert.strictEqual(child.stdin.writableEnded, false);
+        stream.dispose();
+        runner.dispose();
+    });
+
+    it("stops the child when the output stream is disposed", async () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        sinon.stub(childProcess, "spawn").returns(process);
+        const stream = runner.observe(invocation());
+        stream.lines.subscribe();
+
+        stream.dispose();
+
+        sinon.assert.calledOnceWithExactly(child.kill, "SIGKILL");
+        runner.dispose();
+    });
+
+    it("surfaces nonzero exits and stderr to the subscriber", async () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        sinon.stub(childProcess, "spawn").returns(process);
+        const stream = runner.observe(invocation());
+        const next = sinon.spy();
+        const failure = new Promise<unknown>((resolve) =>
+            stream.lines.pipe(map((line) => JSON.parse(line))).subscribe({ next, error: resolve }),
+        );
+        child.stdout.write('{"partial":');
+        child.stderr.write("Forbidden");
+        child.emit("close", 7, null);
+
+        const error = await failure;
+
+        assert.match(String(error), /status code 7: Forbidden/);
+        sinon.assert.notCalled(next);
+        stream.dispose();
+        runner.dispose();
+    });
+
+    it("rejects a complete oversized line before emitting it", async () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        sinon.stub(childProcess, "spawn").returns(process);
+        const stream = runner.observe(invocation());
+        const lines: string[] = [];
+        const failure = new Promise<unknown>((resolve) =>
+            stream.lines.subscribe({ next: (line) => lines.push(line), error: resolve }),
+        );
+        child.stdout.write(Buffer.concat([Buffer.alloc(MAX_KUBECTL_OUTPUT_BYTES + 1, "a"), Buffer.from("\n")]));
+
+        const error = await failure;
+
+        assert.match(String(error), /output line exceeded/);
+        assert.deepStrictEqual(lines, []);
+        sinon.assert.calledOnceWithExactly(child.kill, "SIGKILL");
+        stream.dispose();
+        runner.dispose();
+    });
+
+    it("does not start a cold stream after the runner is disposed", async () => {
+        const runner = new KubectlProcessRunner();
+        const spawn = sinon.stub(childProcess, "spawn");
+        const stream = runner.observe(invocation());
+        runner.dispose();
+
+        const error = await new Promise<unknown>((resolve) => stream.lines.subscribe({ error: resolve }));
+
+        assert.match(String(error), /disposed/);
+        sinon.assert.notCalled(spawn);
+        stream.dispose();
+    });
+
+    it("monitors streaming stderr while the child is still running", async () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        sinon.stub(childProcess, "spawn").returns(process);
+        const monitor = { onStderr: sinon.spy(), onExit: sinon.spy() };
+        const stream = runner.observe(invocation(), monitor);
+        const completed = new Promise<void>((resolve, reject) =>
+            stream.lines.subscribe({ error: reject, complete: resolve }),
+        );
+
+        child.stderr.write("device login instructions");
+
+        sinon.assert.calledOnceWithExactly(monitor.onStderr, "device login instructions");
+        sinon.assert.notCalled(monitor.onExit);
+        child.emit("close", 0, null);
+        await completed;
+        sinon.assert.calledOnceWithExactly(monitor.onExit, 0);
+        stream.dispose();
+        runner.dispose();
+    });
+
+    it("stops draining a chunk when the subscriber cancels", () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        sinon.stub(childProcess, "spawn").returns(process);
+        const stream = runner.observe(invocation());
+        const next = sinon.spy();
+        stream.lines.pipe(take(1)).subscribe(next);
+        child.stdout.write("first\nsecond\n");
+        sinon.assert.calledOnceWithExactly(next, "first");
+        sinon.assert.calledOnceWithExactly(child.kill, "SIGKILL");
+        stream.dispose();
+        runner.dispose();
+    });
+
+    it("handles repeated process errors without an unhandled error event", async () => {
+        const runner = new KubectlProcessRunner();
+        const { child, process } = fixture();
+        sinon.stub(childProcess, "spawn").returns(process);
+        const stream = runner.observe(invocation());
+        const error = sinon.spy();
+        stream.lines.subscribe({ error });
+        child.emit("error", new Error("spawn failed"));
+        assert.doesNotThrow(() => child.emit("error", new Error("kill failed")));
+        sinon.assert.calledOnce(error);
+        stream.dispose();
         runner.dispose();
     });
 });

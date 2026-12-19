@@ -1,12 +1,12 @@
 import { APIAvailable, KubectlV1 } from "vscode-kubernetes-tools-api";
 import { Errorable, failed, getErrorMessage, map } from "./errorable";
 import { OutputStream } from "./commands";
-import { Observable, concat, of } from "rxjs";
 import { NonZeroExitCodeBehaviour } from "./shell";
+import * as path from "path";
 import * as vscode from "vscode";
 import { l10n } from "vscode";
 import { getKubectlSettings, resolveKubectlInvocation } from "./kubectlExecutable";
-import { kubectlProcessRunner } from "./kubectlProcess";
+import { kubectlEnv, kubectlProcessRunner } from "./kubectlProcess";
 
 export { kubectlEnv, MAX_KUBECTL_OUTPUT_BYTES } from "./kubectlProcess";
 
@@ -87,6 +87,75 @@ export async function invokeKubectlCommandArgs(
             error: `Error running "${description}":\n${sensitive ? hidden : getErrorMessage(e)}`,
         };
     }
+}
+
+export async function invokeKubectlPluginCommandArgs(
+    pluginPath: string,
+    kubeConfigFile: string,
+    args: string[],
+): Promise<Errorable<KubectlV1.ShellResult>> {
+    const description = `${pluginPath} ${args.join(" ")}`;
+
+    try {
+        const result = await kubectlProcessRunner.execute(
+            pluginInvocation(pluginPath, kubeConfigFile, args),
+            undefined,
+            createAuthPromptMonitor(),
+        );
+        if (result.code !== 0) {
+            return {
+                succeeded: false,
+                error: `The command "${description}" returned status code ${result.code}\nError: ${result.stderr}`,
+            };
+        }
+        return { succeeded: true, result };
+    } catch (error) {
+        return { succeeded: false, error: `Error running "${description}":\n${getErrorMessage(error)}` };
+    }
+}
+
+export async function streamKubectlPluginOutput(
+    pluginPath: string,
+    kubeConfigFile: string,
+    args: string[],
+): Promise<Errorable<OutputStream>> {
+    try {
+        return {
+            succeeded: true,
+            result: kubectlProcessRunner.observe(
+                pluginInvocation(pluginPath, kubeConfigFile, args),
+                createAuthPromptMonitor(),
+            ),
+        };
+    } catch (error) {
+        return {
+            succeeded: false,
+            error: `Failed to run '${pluginPath} ${args.join(" ")}': ${getErrorMessage(error)}`,
+        };
+    }
+}
+
+function pluginInvocation(pluginPath: string, kubeConfigFile: string, args: string[]) {
+    const settings = getKubectlSettings();
+    if (settings.useWsl) {
+        throw new Error("Verified kubectl plugin execution is not supported with WSL enabled.");
+    }
+    const pathsApi = settings.platform === "win32" ? path.win32 : path.posix;
+    if (!pathsApi.isAbsolute(pluginPath)) {
+        throw new Error("The kubectl plugin path must be absolute.");
+    }
+    if (settings.platform === "win32" && /\.(cmd|bat)$/i.test(pluginPath)) {
+        throw new Error("The kubectl plugin path must reference an executable, not a command script.");
+    }
+    const separator = args.indexOf("--");
+    const at = separator === -1 ? args.length : separator;
+    const fullArgs = [...args.slice(0, at), "--kubeconfig", kubeConfigFile, ...args.slice(at)];
+    return {
+        executable: pluginPath,
+        args: fullArgs,
+        cwd: settings.cwd,
+        env: kubectlEnv(pluginPath, { ...settings.env, KUBECONFIG: kubeConfigFile }, settings.platform),
+    };
 }
 
 /** Display only, never a command to execute. */
@@ -240,61 +309,6 @@ export async function getResources<T>(
 
 interface K8sList<T> {
     items: T[];
-}
-
-export async function streamKubectlOutput(
-    kubectl: APIAvailable<KubectlV1>,
-    kubeConfigFile: string,
-    kubectlArgs: string[],
-): Promise<Errorable<OutputStream>> {
-    const kubectlInternal = asInternal(kubectl.api);
-    if (failed(kubectlInternal)) {
-        return kubectlInternal;
-    }
-
-    // If part of the command is a plugin, the kubeconfig argument must be placed after that,
-    // so we add it at the end here.
-    const args = [...kubectlArgs, "--kubeconfig", kubeConfigFile];
-    const runningProcess = await kubectlInternal.result.observeCommand(args);
-
-    return new Promise<Errorable<OutputStream>>((resolve) => {
-        // Wait until there's some output or an error before completing
-        let running = false;
-        runningProcess.lines.subscribe({
-            next: (line) => {
-                if (!running) {
-                    running = true;
-                    const observable = concat(of(line), runningProcess.lines);
-                    const disposable = new OutputStream(() => runningProcess.terminate(), observable);
-                    resolve({ succeeded: true, result: disposable });
-                }
-            },
-            error: (e) =>
-                resolve({
-                    succeeded: false,
-                    error: `Failed to run 'kubectl ${args.join(" ")}': ${getErrorMessage(e)}`,
-                }),
-            complete: () => resolve({ succeeded: true, result: new OutputStream(() => {}, new Observable()) }),
-        });
-    });
-}
-
-function asInternal(api: KubectlV1): Errorable<KubectlInternal> {
-    if (!("kubectl" in api)) {
-        return { succeeded: false, error: "Internal kubectl property not available in KubectlV1 API." };
-    }
-
-    const result = api.kubectl as KubectlInternal;
-    return { succeeded: true, result };
-}
-
-interface KubectlInternal {
-    observeCommand(args: string[]): Promise<RunningProcess>;
-}
-
-interface RunningProcess {
-    readonly lines: Observable<string>;
-    terminate(): void;
 }
 
 /**
