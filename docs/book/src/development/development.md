@@ -12,7 +12,7 @@ These can all be run from the command line in the root of the repository (with `
 
 ## Environment Initialization
 
-- `install:all`: Installs `npm` dependencies for both the main extension project and the `webview-ui` sub-project. It's recommended to use this instead of `npm install`, which will only install dependencies for the main project. Note that both installs pass `--legacy-peer-deps`; a bare `npm install` will fail on peer dependency resolution.
+- `install:all`: Installs `npm` dependencies for both the main extension project and the `webview-ui` sub-project with normal peer dependency validation. It's recommended to use this instead of `npm install`, which will only install dependencies for the main project. For locked CI restores, use `npm ci` and `npm ci --prefix webview-ui`.
 - `prepare`: installs the husky git hooks. Runs automatically after `npm install`.
 
 ## Development and Testing

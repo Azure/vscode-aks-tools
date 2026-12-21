@@ -51,6 +51,8 @@ jobs:
         npm run install:all
     - name: Lint
       run: npm run lint:all
+    - name: Test webview lint configuration
+      run: npm run test:lint --prefix webview-ui
     - name: Test official npm restore configuration
       if: runner.os == 'Linux'
       run: npm run test:scripts -- --grep "official npm restore"

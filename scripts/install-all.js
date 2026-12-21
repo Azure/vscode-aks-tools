@@ -8,7 +8,7 @@ const env = Object.fromEntries(
 const npmCli = process.env.npm_execpath;
 
 for (const cwd of [path.resolve(__dirname, ".."), path.resolve(__dirname, "../webview-ui")]) {
-    const result = spawnSync(process.execPath, [npmCli, "install", "--legacy-peer-deps"], {
+    const result = spawnSync(process.execPath, [npmCli, "install"], {
         cwd,
         env,
         stdio: "inherit",
