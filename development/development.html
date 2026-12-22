@@ -156,7 +156,7 @@
 </ul>
 <h2 id="environment-initialization"><a class="header" href="#environment-initialization">Environment Initialization</a></h2>
 <ul>
-<li><code>install:all</code>: Installs <code>npm</code> dependencies for both the main extension project and the <code>webview-ui</code> sub-project. It’s recommended to use this instead of <code>npm install</code>, which will only install dependencies for the main project. Note that both installs pass <code>--legacy-peer-deps</code>; a bare <code>npm install</code> will fail on peer dependency resolution.</li>
+<li><code>install:all</code>: Installs <code>npm</code> dependencies for both the main extension project and the <code>webview-ui</code> sub-project with normal peer dependency validation. It’s recommended to use this instead of <code>npm install</code>, which will only install dependencies for the main project. For locked CI restores, use <code>npm ci</code> and <code>npm ci --prefix webview-ui</code>.</li>
 <li><code>prepare</code>: installs the husky git hooks. Runs automatically after <code>npm install</code>.</li>
 </ul>
 <h2 id="development-and-testing"><a class="header" href="#development-and-testing">Development and Testing</a></h2>

@@ -149,6 +149,28 @@
 <p>For commands that require a webview (see <a href="https://code.visualstudio.com/api/extension-guides/webview#should-i-use-a-webview">guidance</a> on where this is appropriate), the <a href="../../../../webview-ui/"><code>webview-ui</code></a> project provides the necessary tooling to develop the front end.</p>
 <h2 id="initial-setup"><a class="header" href="#initial-setup">Initial Setup</a></h2>
 <p>Run <code>npm run install:all</code> to install package dependencies for both the extension and webview project.</p>
+<h3 id="linting-and-peer-dependencies"><a class="header" href="#linting-and-peer-dependencies">Linting and peer dependencies</a></h3>
+<p>Both projects use normal npm peer dependency validation. The webview uses
+<code>@eslint-react/eslint-plugin</code> with ESLint 10 because <code>eslint-plugin-react@7.37.5</code>
+only declares support through ESLint 9. No ESLint downgrade or peer override is used.
+Run <code>npm run lint:all</code> from the repository root and
+<code>npm run test:lint --prefix webview-ui</code> for lint-configuration regression tests.</p>
+<p>The React rules are mapped explicitly rather than enabling the replacement plugin’s
+broader recommended preset. <code>eslint-plugin-react-hooks</code> continues to provide Hooks
+checks, preserving existing rule names and suppression comments.</p>
+<p>This migration is not exact rule parity:</p>
+<ul>
+<li>Missing keys, JSX comment text, children props, unsafe target links, unknown DOM
+properties, state mutation, conflicting inner HTML/children, and deprecated
+lifecycle/DOM API checks remain enabled.</li>
+<li>Display-name checks cover anonymous wrapped components and contexts, rather than
+every component form checked by the old plugin.</li>
+<li>TypeScript and React 19 types cover duplicate explicit JSX attributes, unresolved
+JSX names, typed props, string refs, removed <code>isMounted</code> calls, and missing class
+render returns. These require the TypeScript build and cannot protect untyped <code>any</code> usage.</li>
+<li><code>react/no-unescaped-entities</code> has no equivalent in the replacement plugin and is
+no longer enforced; TypeScript does not reject valid JSX text containing quotes/apostrophes.</li>
+</ul>
 <h2 id="developmentdebugging"><a class="header" href="#developmentdebugging">Development/Debugging</a></h2>
 <h3 id="file-structure"><a class="header" href="#file-structure">File structure</a></h3>
 <ul>
