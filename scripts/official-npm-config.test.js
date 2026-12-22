@@ -23,10 +23,18 @@ describe("official npm restore", () => {
         assert.equal(checkout.with["persist-credentials"], false);
         const harden = proxy.steps.find((step) => step.uses?.startsWith("step-security/harden-runner@"));
         assert.equal(harden.with["egress-policy"], "block");
-        assert.ok(harden.with["allowed-endpoints"].includes("packagefeedproxy.microsoft.io:443"));
-        assert.ok(harden.with["allowed-endpoints"].includes("*.pkgs.visualstudio.com:443"));
-        assert.ok(harden.with["allowed-endpoints"].includes("*.vsblob.vsassets.io:443"));
-        assert.ok(!harden.with["allowed-endpoints"].includes("registry.npmjs.org"));
+        const endpoints = new Set(harden.with["allowed-endpoints"].trim().split(/\s+/));
+        assert.deepEqual(
+            endpoints,
+            new Set([
+                "github.com:443",
+                "nodejs.org:443",
+                "packagefeedproxy.microsoft.io:443",
+                "*.pkgs.visualstudio.com:443",
+                "*.vsblob.vsassets.io:443",
+                "objects.githubusercontent.com:443",
+            ]),
+        );
         const restore = proxy.steps.find((step) => step.run?.includes("npm ci"));
         assert.ok(restore.run.includes("npm ci\n"));
         assert.ok(restore.run.includes("npm ci --prefix webview-ui\n"));
