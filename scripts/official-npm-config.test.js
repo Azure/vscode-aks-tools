@@ -8,6 +8,36 @@ const pipeline = load(readFileSync(".azurepipelines/1es-pipeline.yml", "utf8"));
 const job = pipeline.extends.parameters.stages[0].jobs[0];
 
 describe("official npm restore", () => {
+    it("exercises both locked restores through the official proxy on pull requests", () => {
+        const workflow = load(readFileSync(".github/workflows/build.yml", "utf8"));
+        assert.ok(workflow.on.pull_request.branches.includes("main"));
+        const proxy = workflow.jobs["proxy-restore"];
+        assert.deepEqual(proxy.permissions, { contents: "read" });
+        assert.equal(proxy.env.NPM_CONFIG_REGISTRY, job.variables.NPM_CONFIG_REGISTRY);
+        assert.equal(proxy.env.NPM_CONFIG_REPLACE_REGISTRY_HOST, job.variables.NPM_CONFIG_REPLACE_REGISTRY_HOST);
+        assert.equal(proxy.env.NPM_CONFIG_LEGACY_PEER_DEPS, "false");
+        assert.equal(proxy.env.NPM_CONFIG_CACHE, "${{ runner.temp }}/aks-proxy-npm-cache");
+        assert.ok(!proxy.steps.some((step) => step.with?.cache));
+        const checkout = proxy.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+        assert.equal(checkout.with["persist-credentials"], false);
+        const harden = proxy.steps.find((step) => step.uses?.startsWith("step-security/harden-runner@"));
+        assert.equal(harden.with["egress-policy"], "block");
+        assert.ok(harden.with["allowed-endpoints"].includes("packagefeedproxy.microsoft.io:443"));
+        assert.ok(!harden.with["allowed-endpoints"].includes("registry.npmjs.org"));
+        const restore = proxy.steps.find((step) => step.run?.includes("npm ci"));
+        assert.ok(restore.run.includes("npm ci\n"));
+        assert.ok(restore.run.includes("npm ci --prefix webview-ui\n"));
+        assert.ok(
+            restore.run.includes(
+                "git diff --exit-code -- package.json package-lock.json webview-ui/package.json webview-ui/package-lock.json",
+            ),
+        );
+        assert.doesNotMatch(restore.run, /--ignore-scripts|--legacy-peer-deps|--force/);
+        assert.ok(proxy.steps.some((step) => step.run === "npm run test:lint --prefix webview-ui"));
+        assert.ok(proxy.steps.some((step) => step.run === "npm run package"));
+        assert.doesNotMatch(JSON.stringify(proxy), /vsce publish|GithubRelease|EsrpCodeSigning|secrets\./);
+    });
+
     it("keeps peer validation enabled in shared installation and fuzzing", () => {
         const installer = readFileSync("scripts/install-all.js", "utf8");
         const fuzzing = readFileSync(".github/workflows/fuzzing.yml", "utf8");

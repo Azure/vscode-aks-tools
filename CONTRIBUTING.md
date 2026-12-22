@@ -30,8 +30,12 @@ for working on the UI.
 ### Release builds
 
 Official builds restore locked extension and webview dependencies through the
-public Microsoft npm proxy. Contributor builds and GitHub CI continue to use
-public npm.
+public Microsoft npm proxy. Contributor builds and the GitHub build matrix use
+public npm. A separate GitHub PR job restores both lockfiles through the official
+proxy with a fresh npm cache, runs the webview lint-configuration tests, and builds
+and packages the extension. This checks proxy package availability before merge; it does not exercise the internal
+1ES agent image or ESRP signing. After restore changes, also validate a non-publishing
+1ES run before the next release.
 
 The release pipeline defaults to `publish=false`: build, package and sign only.
 For an authorized release, set `publish=true` and set `publishVersion` to match

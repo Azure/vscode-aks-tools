@@ -12,6 +12,56 @@ permissions:
   contents: read
 
 jobs:
+  proxy-restore:
+    name: Locked restore through official npm proxy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      NPM_CONFIG_REGISTRY: https://packagefeedproxy.microsoft.io/npm/
+      NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
+      NPM_CONFIG_LEGACY_PEER_DEPS: "false"
+      NPM_CONFIG_AUDIT: "false"
+      NPM_CONFIG_FUND: "false"
+      # No setup-node cache: exercise proxy downloads rather than a restored npm cache.
+      NPM_CONFIG_CACHE: ${{ runner.temp }}/aks-proxy-npm-cache
+    steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      with:
+        disable-sudo: true
+        disable-telemetry: true
+        egress-policy: block
+        allowed-endpoints: >
+          github.com:443
+          nodejs.org:443
+          packagefeedproxy.microsoft.io:443
+          devdiv.pkgs.visualstudio.com:443
+          objects.githubusercontent.com:443
+    - name: Checkout Branch
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+    - name: Restore locked dependencies through public proxy
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(npm config get registry)" = "$NPM_CONFIG_REGISTRY"
+        test "$(npm config get replace-registry-host)" = "npmjs"
+        test "$(npm config get legacy-peer-deps)" = "false"
+        npm ci
+        npm ci --prefix webview-ui
+        git diff --exit-code -- package.json package-lock.json webview-ui/package.json webview-ui/package-lock.json
+    - name: Validate proxy-restored lint tooling
+      run: npm run test:lint --prefix webview-ui
+    - name: Build and package proxy-restored extension
+      run: npm run package
+
   build:
     runs-on: ${{ matrix.os }}
     strategy:
