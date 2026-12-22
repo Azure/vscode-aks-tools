@@ -35,7 +35,8 @@ jobs:
           github.com:443
           nodejs.org:443
           packagefeedproxy.microsoft.io:443
-          devdiv.pkgs.visualstudio.com:443
+          *.pkgs.visualstudio.com:443
+          *.vsblob.vsassets.io:443
           objects.githubusercontent.com:443
     - name: Checkout Branch
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
