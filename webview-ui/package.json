@@ -7,6 +7,7 @@
     "dev": "vite",
     "lint": "eslint ./src",
     "lint-fix": "eslint ./src --fix",
+    "test:lint": "node --test eslint.config.test.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview"
   },
@@ -29,7 +30,7 @@
     "@typescript-eslint/parser": "^8.32.1",
     "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^10.16.0",
-    "eslint-plugin-react": "^7.37.5",
+    "@eslint-react/eslint-plugin": "^5.30.9",
     "typescript": "^6.0.3",
     "eslint-plugin-react-hooks": "^7.1.1",
     "vite-plugin-checker": "^1.1.0",

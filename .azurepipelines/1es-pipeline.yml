@@ -81,8 +81,8 @@ extends:
 
                         - script: |
                               set -euo pipefail
-                              npm ci --legacy-peer-deps
-                              npm ci --legacy-peer-deps --prefix webview-ui
+                              npm ci
+                              npm ci --prefix webview-ui
                               git diff --exit-code -- package.json package-lock.json webview-ui/package.json webview-ui/package-lock.json
                           displayName: Restore locked extension and webview dependencies through public proxy
 

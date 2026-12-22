@@ -6,6 +6,31 @@ For commands that require a webview (see [guidance](https://code.visualstudio.co
 
 Run `npm run install:all` to install package dependencies for both the extension and webview project.
 
+### Linting and peer dependencies
+
+Both projects use normal npm peer dependency validation. The webview uses
+`@eslint-react/eslint-plugin` with ESLint 10 because `eslint-plugin-react@7.37.5`
+only declares support through ESLint 9. No ESLint downgrade or peer override is used.
+Run `npm run lint:all` from the repository root and
+`npm run test:lint --prefix webview-ui` for lint-configuration regression tests.
+
+The React rules are mapped explicitly rather than enabling the replacement plugin's
+broader recommended preset. `eslint-plugin-react-hooks` continues to provide Hooks
+checks, preserving existing rule names and suppression comments.
+
+This migration is not exact rule parity:
+
+- Missing keys, JSX comment text, children props, unsafe target links, unknown DOM
+  properties, state mutation, conflicting inner HTML/children, and deprecated
+  lifecycle/DOM API checks remain enabled.
+- Display-name checks cover anonymous wrapped components and contexts, rather than
+  every component form checked by the old plugin.
+- TypeScript and React 19 types cover duplicate explicit JSX attributes, unresolved
+  JSX names, typed props, string refs, removed `isMounted` calls, and missing class
+  render returns. These require the TypeScript build and cannot protect untyped `any` usage.
+- `react/no-unescaped-entities` has no equivalent in the replacement plugin and is
+  no longer enforced; TypeScript does not reject valid JSX text containing quotes/apostrophes.
+
 ## Development/Debugging
 
 ### File structure
