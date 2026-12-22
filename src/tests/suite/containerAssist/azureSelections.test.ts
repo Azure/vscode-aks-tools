@@ -1,7 +1,11 @@
 import * as assert from "assert";
+import { ContainerServiceClient } from "@azure/arm-containerservice";
 import { CoreV1Api, RequestContext, V1NamespaceList } from "@kubernetes/client-node";
+import * as sinon from "sinon";
+import { ReadyAzureSessionProvider } from "../../../auth/types";
 import { isNamespacesListForbidden } from "../../../commands/aksContainerAssist/azureSelections";
-import { listAllNamespaces } from "../../../commands/utils/clusters";
+import * as arm from "../../../commands/utils/arm";
+import { getClusterNamespacesWithTypes, listAllNamespaces } from "../../../commands/utils/clusters";
 
 describe("Container Assist namespace fallback", () => {
     it("recognizes only structured Kubernetes namespace-list 403 errors", () => {
@@ -18,6 +22,51 @@ describe("Container Assist namespace fallback", () => {
 });
 
 describe("Container Assist namespace listing", () => {
+    it("rejects invalid names from the direct client before returning namespace selections", async () => {
+        const sandbox = sinon.createSandbox();
+        const kubeconfig = JSON.stringify({
+            apiVersion: "v1",
+            kind: "Config",
+            clusters: [{ name: "cluster", cluster: { server: "https://cluster.example.test" } }],
+            contexts: [{ name: "context", context: { cluster: "cluster", user: "user" } }],
+            "current-context": "context",
+            users: [{ name: "user", user: { token: "test-token" } }],
+        });
+        sandbox.stub(arm, "getAksClient").returns({
+            managedClusters: {
+                get: sandbox.stub().resolves({
+                    id: "/subscriptions/subscription/resourceGroups/group/providers/Microsoft.ContainerService/managedClusters/cluster",
+                    name: "cluster",
+                    location: "eastus",
+                    nodeResourceGroup: "node-group",
+                }),
+                listClusterUserCredentials: sandbox.stub().resolves({
+                    kubeconfigs: [{ name: "clusterUser", value: Buffer.from(kubeconfig) }],
+                }),
+            },
+        } as unknown as ContainerServiceClient);
+        const listNamespace = sandbox.stub(CoreV1Api.prototype, "listNamespace").resolves({
+            items: [{ metadata: { name: "valid-app" } }, { metadata: { name: "invalid;namespace" } }],
+        });
+
+        try {
+            const result = await getClusterNamespacesWithTypes(
+                {} as ReadyAzureSessionProvider,
+                "subscription",
+                "group",
+                "cluster",
+            );
+
+            assert.deepStrictEqual(result, {
+                succeeded: false,
+                error: 'Kubernetes API returned an invalid namespace name: "invalid;namespace"',
+            });
+            sinon.assert.calledOnce(listNamespace);
+        } finally {
+            sandbox.restore();
+        }
+    });
+
     it("follows Kubernetes list continuation tokens", async () => {
         const requests: object[] = [];
         const pages: V1NamespaceList[] = [

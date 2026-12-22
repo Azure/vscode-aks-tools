@@ -4,6 +4,21 @@ import path from "path";
 import { getKubeloginConfig } from "../config";
 import { Errorable, failed } from "../errorable";
 import { getToolBinaryPath } from "./binaryDownloadHelper";
+import {
+    createGitHubReleaseAssetSha256Cache,
+    getGitHubReleaseDownloadUrl,
+    GitHubReleaseSource,
+} from "./githubReleaseDownloadHelper";
+
+const kubeloginReleaseSource: GitHubReleaseSource = {
+    owner: "Azure",
+    repository: "kubelogin",
+    displayName: "kubelogin",
+};
+
+// Kubeconfig creation calls this helper for every AAD cluster operation. Pin the
+// verified digest for this extension-host session, but still verify cached bytes.
+const getKubeloginReleaseSha256 = createGitHubReleaseAssetSha256Cache();
 
 async function getLatestKubeloginReleaseTag() {
     const kubeloginConfig = getKubeloginConfig();
@@ -22,14 +37,27 @@ export async function getKubeloginBinaryPath(): Promise<Errorable<string>> {
     }
 
     const archiveFilename = getArchiveFilename();
-    const downloadUrl = `https://github.com/Azure/kubelogin/releases/download/${releaseTag}/${archiveFilename}`;
+    const downloadUrl = getGitHubReleaseDownloadUrl(kubeloginReleaseSource, releaseTag, archiveFilename);
+    if (failed(downloadUrl)) {
+        return downloadUrl;
+    }
+    const expectedSha256 = await getKubeloginReleaseSha256(
+        kubeloginReleaseSource,
+        releaseTag,
+        archiveFilename,
+        downloadUrl.result,
+    );
+    if (failed(expectedSha256)) {
+        return expectedSha256;
+    }
     const pathToBinaryInArchive = getPathToBinaryInArchive();
     const binaryFilename = path.basename(pathToBinaryInArchive);
 
     return await getToolBinaryPath("kubelogin", releaseTag, binaryFilename, {
-        downloadUrl,
+        downloadUrl: downloadUrl.result,
         isCompressed: true,
         pathToBinaryInArchive,
+        expectedSha256: expectedSha256.result,
     });
 }
 

@@ -1,5 +1,7 @@
 import * as path from "path";
 import { runTests } from "@vscode/test-electron";
+import { minVersion } from "semver";
+import meta from "../../package.json";
 
 async function main() {
     try {
@@ -10,6 +12,10 @@ async function main() {
         // The path to test runner
         // Passed to --extensionTestsPath
         const extensionTestsPath = path.resolve(__dirname, "./suite/index");
+        const minimumVscodeVersion = minVersion(meta.engines.vscode)?.version;
+        if (!minimumVscodeVersion) {
+            throw new Error(`Invalid VS Code engine range: ${meta.engines.vscode}`);
+        }
 
         // Download VS Code, unzip it and run the integration test.
         //
@@ -22,13 +28,9 @@ async function main() {
         // lives in the tests (dispose the webview panel; assert synchronously), not in V8 heap or
         // Chromium flags -- raising --max-old-space-size only masked the leak by delaying GC.
         //
-        // Pin the VS Code test build to 1.130.0. VS Code 1.131.0 renamed the macOS app binary
-        // from "Visual Studio Code.app/Contents/MacOS/Electron" to ".../MacOS/Code", which the
-        // pinned @vscode/test-electron (^3.0.0) cannot resolve -- it hardcodes the old "Electron"
-        // path and fails on macOS with `spawn .../MacOS/Electron ENOENT`. Pinning keeps CI
-        // reproducible; unpin once @vscode/test-electron is upgraded to handle the new name.
+        // Test against the minimum VS Code version supported by the extension.
         await runTests({
-            version: "1.130.0",
+            version: minimumVscodeVersion,
             extensionDevelopmentPath,
             extensionTestsPath,
         });

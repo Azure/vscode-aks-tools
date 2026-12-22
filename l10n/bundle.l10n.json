@@ -488,5 +488,19 @@
   "No error details were returned (error code: {0}).": "No error details were returned (error code: {0}).",
   "Failed to merge cluster {0} into kubeconfig: {1}": "Failed to merge cluster {0} into kubeconfig: {1}",
   "Merge into Kubeconfig": "Merge into Kubeconfig",
-  "Another kubeconfig merge is in progress. Try again when it finishes.": "Another kubeconfig merge is in progress. Try again when it finishes."
+  "Another kubeconfig merge is in progress. Try again when it finishes.": "Another kubeconfig merge is in progress. Try again when it finishes.",
+  "Retrieving locations": "Retrieving locations",
+  "The cluster was created, but the cluster list couldn't be updated: {0}": "The cluster was created, but the cluster list couldn't be updated: {0}",
+  "Checking available Kubernetes versions": "Checking available Kubernetes versions",
+  "Getting authentication session": "Getting authentication session",
+  "Submitting cluster deployment to Azure": "Submitting cluster deployment to Azure",
+  "The deployment failed, but its error details couldn't be retrieved: {0}": "The deployment failed, but its error details couldn't be retrieved: {0}",
+  "Unexpected deployment status: {0}": "Unexpected deployment status: {0}",
+  "Couldn't confirm whether AKS cluster {0} deployment was accepted. Check the Azure portal before trying again.": "Couldn't confirm whether AKS cluster {0} deployment was accepted. Check the Azure portal before trying again.",
+  "Checking cluster deployment status": "Checking cluster deployment status",
+  "Create in Azure Portal": "Create in Azure Portal",
+  "Starts a new cluster creation flow with more configuration options. It does not resume or clean up this attempt.": "Starts a new cluster creation flow with more configuration options. It does not resume or clean up this attempt.",
+  "Couldn't confirm whether Azure accepted the deployment. Check your resource group in the Azure portal before starting another attempt.": "Couldn't confirm whether Azure accepted the deployment. Check your resource group in the Azure portal before starting another attempt.",
+  "Sending create cluster request": "Sending create cluster request",
+  "Operation was cancelled.": "Operation was cancelled."
 }

@@ -27,6 +27,17 @@ for the full script reference and
 [Webview Development](https://azure.github.io/vscode-aks-tools/development/webview-development.html)
 for working on the UI.
 
+### Release builds
+
+Official builds restore locked extension and webview dependencies through the
+public Microsoft npm proxy. Contributor builds and GitHub CI continue to use
+public npm.
+
+The release pipeline defaults to `publish=false`: build, package and sign only.
+For an authorized release, set `publish=true` and set `publishVersion` to match
+`package.json`. Publishing uses the `VSCode-Marketplace-Publish` service connection;
+signing and GitHub release permissions remain separate.
+
 ## Before you open a pull request
 
 ```sh

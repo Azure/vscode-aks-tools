@@ -7,8 +7,9 @@ import { KaitoManagePanel } from "../../panels/KaitoManagePanel";
 import { failed } from "../utils/errorable";
 import { getExtension } from "../utils/host";
 import { getConditions, convertAgeToMinutes, getClusterDetails } from "../../panels/utilities/KaitoHelpers";
-import { invokeKubectlCommand } from "../utils/kubectl";
+import { invokeKubectlCommandArgs } from "../utils/kubectl";
 import { getKaitoInstallationStatus } from "../../panels/utilities/KaitoHelpers";
+import { validateK8sName } from "../utils/kubernetesNames";
 
 export default async function aksKaitoManage(_context: IActionContext, target: unknown): Promise<void> {
     const cloudExplorer = await k8s.extension.cloudExplorer.v1;
@@ -62,8 +63,8 @@ export default async function aksKaitoManage(_context: IActionContext, target: u
     }
 
     // The logic below is to acquire the initial deployment data.
-    const command = `get workspace -A -o json`;
-    const kubectlresult = await invokeKubectlCommand(kubectl, kubeConfigFile.filePath, command);
+    const args = ["get", "workspace", "-A", "-o", "json"];
+    const kubectlresult = await invokeKubectlCommandArgs(kubectl, kubeConfigFile.filePath, args);
     if (failed(kubectlresult)) {
         vscode.window.showErrorMessage(`Error retrieving workspaces: ${kubectlresult.error}`);
         return;
@@ -71,17 +72,33 @@ export default async function aksKaitoManage(_context: IActionContext, target: u
     const models = [];
     const data = JSON.parse(kubectlresult.result.stdout);
     for (const item of data.items) {
+        const name = item.metadata?.name;
+        const namespace = item.metadata?.namespace ?? "default";
+
+        // Keep the initial list consistent with the panel's refresh path.
+        const validName = validateK8sName(String(name ?? ""), "subdomain", "workspace");
+        if (failed(validName)) {
+            vscode.window.showErrorMessage(validName.error);
+            continue;
+        }
+
+        const validNamespace = validateK8sName(String(namespace), "label", "namespace");
+        if (failed(validNamespace)) {
+            vscode.window.showErrorMessage(validNamespace.error);
+            continue;
+        }
+
         const conditions: Array<{ type: string; status: string }> = item.status?.conditions || [];
         const { resourceReady, inferenceReady, workspaceReady } = getConditions(conditions);
         // The data below is used to indicate the current progress of the active model deployments
         models.push({
-            name: item.metadata?.name,
+            name: validName.result,
             instance: item.resource?.instanceType,
             resourceReady: resourceReady,
             inferenceReady: inferenceReady,
             workspaceReady: workspaceReady,
             age: convertAgeToMinutes(item.metadata?.creationTimestamp),
-            namespace: item.metadata?.namespace,
+            namespace: validNamespace.result,
         });
     }
 

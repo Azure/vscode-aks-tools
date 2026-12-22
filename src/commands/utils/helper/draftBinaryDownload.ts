@@ -3,6 +3,17 @@ import * as os from "os";
 import { getDraftConfig } from "../config";
 import { Errorable, failed } from "../errorable";
 import { getToolBinaryPath } from "./binaryDownloadHelper";
+import {
+    getGitHubReleaseAssetSha256,
+    getGitHubReleaseDownloadUrl,
+    GitHubReleaseSource,
+} from "./githubReleaseDownloadHelper";
+
+const draftReleaseSource: GitHubReleaseSource = {
+    owner: "Azure",
+    repository: "draft",
+    displayName: "Draft",
+};
 
 async function getLatestDraftReleaseTag() {
     const draftConfig = getDraftConfig();
@@ -25,10 +36,26 @@ export async function getDraftBinaryPath(): Promise<Errorable<string>> {
     }
 
     const downloadFileName = getDownloadFileName();
-    const downloadUrl = `https://github.com/Azure/draft/releases/download/${releaseTag}/${downloadFileName}`;
+    const downloadUrl = getGitHubReleaseDownloadUrl(draftReleaseSource, releaseTag, downloadFileName);
+    if (failed(downloadUrl)) {
+        return downloadUrl;
+    }
+    const expectedSha256 = await getGitHubReleaseAssetSha256(
+        draftReleaseSource,
+        releaseTag,
+        downloadFileName,
+        downloadUrl.result,
+    );
+    if (failed(expectedSha256)) {
+        return expectedSha256;
+    }
     const executableFileName = getExecutableFileName();
 
-    return await getToolBinaryPath("draft", releaseTag, executableFileName, { downloadUrl, isCompressed: false });
+    return await getToolBinaryPath("draft", releaseTag, executableFileName, {
+        downloadUrl: downloadUrl.result,
+        isCompressed: false,
+        expectedSha256: expectedSha256.result,
+    });
 }
 
 function getDownloadFileName() {

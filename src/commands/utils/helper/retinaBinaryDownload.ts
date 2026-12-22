@@ -3,6 +3,17 @@ import * as os from "os";
 import { getRetinaConfig } from "../config";
 import { Errorable, failed } from "../errorable";
 import { getToolBinaryPath } from "./binaryDownloadHelper";
+import {
+    getGitHubReleaseAssetSha256,
+    getGitHubReleaseDownloadUrl,
+    GitHubReleaseSource,
+} from "./githubReleaseDownloadHelper";
+
+const retinaReleaseSource: GitHubReleaseSource = {
+    owner: "microsoft",
+    repository: "retina",
+    displayName: "Retina",
+};
 
 async function getLatestRetinaReleaseTag() {
     const retinaConfig = getRetinaConfig();
@@ -25,7 +36,19 @@ export async function getRetinaBinaryPath(): Promise<Errorable<string>> {
     }
     const archiveFilename = getArchiveFilename(releaseTag);
 
-    const downloadUrl = `https://github.com/microsoft/retina/releases/download/${releaseTag}/${archiveFilename}`;
+    const downloadUrl = getGitHubReleaseDownloadUrl(retinaReleaseSource, releaseTag, archiveFilename);
+    if (failed(downloadUrl)) {
+        return downloadUrl;
+    }
+    const expectedSha256 = await getGitHubReleaseAssetSha256(
+        retinaReleaseSource,
+        releaseTag,
+        archiveFilename,
+        downloadUrl.result,
+    );
+    if (failed(expectedSha256)) {
+        return expectedSha256;
+    }
     const pathToBinaryInArchive = getPathToBinaryInArchive();
 
     // The plugin requires an '.exe' extension on Windows, but it doesn't have that in the archive
@@ -33,9 +56,10 @@ export async function getRetinaBinaryPath(): Promise<Errorable<string>> {
     const binaryFilename = getBinaryFileName();
 
     return await getToolBinaryPath("kubectl-retina", releaseTag, binaryFilename, {
-        downloadUrl,
+        downloadUrl: downloadUrl.result,
         isCompressed: true,
         pathToBinaryInArchive,
+        expectedSha256: expectedSha256.result,
     });
 }
 

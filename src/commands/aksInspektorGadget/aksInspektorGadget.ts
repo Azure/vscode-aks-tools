@@ -6,11 +6,9 @@ import { getExtension } from "../utils/host";
 import { failed } from "../utils/errorable";
 import * as tmpfile from "../utils/tempfile";
 import { getKubectlGadgetBinaryPath } from "../utils/helper/kubectlGadgetDownload";
-import path from "path";
 import { InspektorGadgetDataProvider, InspektorGadgetPanel } from "../../panels/InspektorGadgetPanel";
 import { KubectlClusterOperations } from "./clusterOperations";
 import { TraceWatcher } from "./traceWatcher";
-import { ensureDirectoryInPath } from "../utils/env";
 import { getReadySessionProvider } from "../../auth/azureAuth";
 
 export async function aksInspektorGadgetShow(_context: IActionContext, target: unknown): Promise<void> {
@@ -51,8 +49,6 @@ export async function aksInspektorGadgetShow(_context: IActionContext, target: u
         return;
     }
 
-    ensureDirectoryInPath(path.dirname(kubectlGadgetPath.result));
-
     const extension = getExtension();
     if (failed(extension)) {
         vscode.window.showErrorMessage(extension.error);
@@ -60,7 +56,12 @@ export async function aksInspektorGadgetShow(_context: IActionContext, target: u
     }
 
     const kubeConfigFile = await tmpfile.createTempFile(clusterInfo.result.kubeconfigYaml, "yaml");
-    const clusterOperations = new KubectlClusterOperations(kubectl, clusterInfo.result, kubeConfigFile.filePath);
+    const clusterOperations = new KubectlClusterOperations(
+        kubectl,
+        clusterInfo.result,
+        kubeConfigFile.filePath,
+        kubectlGadgetPath.result,
+    );
     const traceWatcher = new TraceWatcher(clusterOperations, clusterInfo.result.name);
     const dataProvider = new InspektorGadgetDataProvider(clusterOperations, clusterInfo.result.name, traceWatcher);
     const panel = new InspektorGadgetPanel(extension.result.extensionUri);

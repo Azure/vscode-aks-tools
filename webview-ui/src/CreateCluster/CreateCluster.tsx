@@ -72,6 +72,7 @@ export function CreateCluster(initialState: InitialState) {
                     <CreateClusterInput
                         locations={state.locations!}
                         resourceGroups={state.resourceGroups!}
+                        portalCreateUrl={state.portalCreateUrl}
                         eventHandlers={eventHandlers}
                         vscode={vscode}
                     />
@@ -80,6 +81,9 @@ export function CreateCluster(initialState: InitialState) {
                 return (
                     <>
                         <h3>{l10n.t("Creating Cluster")}</h3>
+                        <p role="status" aria-live="polite">
+                            {state.message}
+                        </p>
                         {getDeploymentLink()}
                         <ProgressRing />
                     </>
@@ -88,16 +92,36 @@ export function CreateCluster(initialState: InitialState) {
                 return (
                     <>
                         <h3>{l10n.t("Error Creating Cluster")}</h3>
-                        <p>{state.message}</p>
+                        <p role="alert" className={styles.errorMessage}>
+                            {state.message}
+                        </p>
                         {getDeploymentLink()}
+                        <p>
+                            <a href={state.portalCreateUrl} target="_blank" rel="noopener noreferrer">
+                                {l10n.t("Create in Azure Portal")}
+                            </a>
+                        </p>
+                        <p>
+                            {l10n.t(
+                                "Starts a new cluster creation flow with more configuration options. It does not resume or clean up this attempt.",
+                            )}
+                        </p>
                     </>
                 );
             case Stage.TrackingLost:
                 return (
                     <>
                         <h3>{l10n.t("Couldn't Get Cluster Creation Status")}</h3>
-                        <p>{l10n.t("The deployment may still be running. Check its status in the Azure portal.")}</p>
-                        <p>{state.message}</p>
+                        <p>
+                            {state.deploymentPortalUrl
+                                ? l10n.t("The deployment may still be running. Check its status in the Azure portal.")
+                                : l10n.t(
+                                      "Couldn't confirm whether Azure accepted the deployment. Check your resource group in the Azure portal before starting another attempt.",
+                                  )}
+                        </p>
+                        <p role="alert" className={styles.errorMessage}>
+                            {state.message}
+                        </p>
                         {getDeploymentLink()}
                     </>
                 );
