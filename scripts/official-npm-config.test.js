@@ -16,7 +16,8 @@ describe("official npm restore", () => {
         assert.equal(proxy.env.NPM_CONFIG_REGISTRY, job.variables.NPM_CONFIG_REGISTRY);
         assert.equal(proxy.env.NPM_CONFIG_REPLACE_REGISTRY_HOST, job.variables.NPM_CONFIG_REPLACE_REGISTRY_HOST);
         assert.equal(proxy.env.NPM_CONFIG_LEGACY_PEER_DEPS, "false");
-        assert.equal(proxy.env.NPM_CONFIG_CACHE, "${{ runner.temp }}/aks-proxy-npm-cache");
+        assert.equal(proxy.env.NPM_CONFIG_CACHE, undefined);
+        assert.ok(proxy.steps.some((step) => step.run?.includes("NPM_CONFIG_CACHE=$RUNNER_TEMP/aks-proxy-npm-cache")));
         assert.ok(!proxy.steps.some((step) => step.with?.cache));
         const checkout = proxy.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
         assert.equal(checkout.with["persist-credentials"], false);

@@ -24,8 +24,6 @@ jobs:
       NPM_CONFIG_LEGACY_PEER_DEPS: "false"
       NPM_CONFIG_AUDIT: "false"
       NPM_CONFIG_FUND: "false"
-      # No setup-node cache: exercise proxy downloads rather than a restored npm cache.
-      NPM_CONFIG_CACHE: ${{ runner.temp }}/aks-proxy-npm-cache
     steps:
     - name: Harden Runner
       uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -47,6 +45,10 @@ jobs:
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 22
+    - name: Use a fresh npm cache
+      shell: bash
+      # No setup-node cache: exercise proxy downloads rather than a restored npm cache.
+      run: echo "NPM_CONFIG_CACHE=$RUNNER_TEMP/aks-proxy-npm-cache" >> "$GITHUB_ENV"
     - name: Restore locked dependencies through public proxy
       shell: bash
       run: |
