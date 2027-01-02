@@ -8,6 +8,7 @@ import { ContainerAssistService } from "../../../commands/aksContainerAssist/con
 import { ModuleAnalysisResult } from "../../../commands/aksContainerAssist/types";
 import * as sdk from "containerization-assist-mcp/sdk";
 import * as prompts from "../../../commands/aksContainerAssist/prompts";
+import * as fileOperations from "../../../commands/aksContainerAssist/fileOperations";
 
 describe("ContainerAssistService", () => {
     let sandbox: sinon.SinonSandbox;
@@ -82,6 +83,7 @@ describe("ContainerAssistService", () => {
         for (const mode of [
             "traversal",
             "directory-link",
+            "folder-file",
             "file-link",
             "later-link",
             "later-directory",
@@ -103,6 +105,8 @@ describe("ContainerAssistService", () => {
                             path.join(modulePath, "k8s"),
                             process.platform === "win32" ? "junction" : "dir",
                         );
+                    } else if (mode === "folder-file") {
+                        fs.writeFileSync(path.join(modulePath, "k8s"), "not a directory");
                     } else if (mode === "later-link" || mode === "later-directory") {
                         fs.mkdirSync(path.join(modulePath, "k8s"));
                         fs.writeFileSync(path.join(modulePath, "k8s", "deployment.yaml"), "original deployment");
@@ -157,7 +161,9 @@ describe("ContainerAssistService", () => {
                                     : "Invalid k8sManifestFolder",
                             ),
                         );
-                        if (mode === "traversal" || mode === "directory-link") sinon.assert.notCalled(generate);
+                        if (mode === "traversal" || mode === "directory-link" || mode === "folder-file") {
+                            sinon.assert.notCalled(generate);
+                        }
                         if (mode === "later-link" || mode === "later-directory") {
                             assert.strictEqual(
                                 fs.readFileSync(path.join(modulePath, "k8s", "deployment.yaml"), "utf8"),
@@ -244,6 +250,50 @@ describe("ContainerAssistService", () => {
     });
 
     describe("generateDeploymentFiles workflow", () => {
+        beforeEach(() => {
+            // Existing orchestration fixtures use synthetic /test/path modules.
+            sandbox.stub(fileOperations, "resolveK8sManifestFolder").resolves("/test/path/k8s");
+        });
+
+        it("validates every module folder before generating any Dockerfiles", async () => {
+            (fileOperations.resolveK8sManifestFolder as sinon.SinonStub).callThrough();
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), "deployment-preflight-"));
+            try {
+                const first = path.join(root, "first");
+                const second = path.join(root, "second");
+                fs.mkdirSync(first);
+                fs.mkdirSync(second);
+                fs.writeFileSync(path.join(second, "k8s"), "not a directory");
+                sandbox.stub(vscode.workspace, "isTrusted").value(true);
+                sandbox
+                    .stub(vscode.workspace, "getConfiguration")
+                    .returns({ get: () => "k8s" } as unknown as vscode.WorkspaceConfiguration);
+                sandbox.stub(service, "checkExistingFiles").resolves({ hasDockerfile: false, hasK8sManifests: false });
+                sandbox
+                    .stub(service.lmClient, "ensureModel")
+                    .resolves({ succeeded: true, result: {} as vscode.LanguageModelChat });
+                sandbox.stub(service, "analyzeRepository").resolves({
+                    succeeded: true,
+                    result: {
+                        modules: [
+                            { name: "first", modulePath: first },
+                            { name: "second", modulePath: second },
+                        ],
+                        isMonorepo: true,
+                    },
+                });
+                const dockerfile = sandbox.stub(service, "generateDockerfile");
+                const manifests = sandbox.stub(service, "generateManifests");
+                const result = await service.generateDeploymentFiles(root);
+                assert.ok(!result.succeeded);
+                assert.ok(result.error.includes("expected a directory"));
+                sinon.assert.notCalled(dockerfile);
+                sinon.assert.notCalled(manifests);
+                assert.deepStrictEqual(fs.readdirSync(first), []);
+            } finally {
+                fs.rmSync(root, { recursive: true, force: true });
+            }
+        });
         it("returns success when all files exist", async () => {
             sandbox.stub(service, "checkExistingFiles").resolves({
                 hasDockerfile: true,

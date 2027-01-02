@@ -373,6 +373,17 @@ export class ContainerAssistService {
         const allGeneratedFiles: string[] = [];
         const allManifestPaths: string[] = [];
 
+        if (!skipK8sManifests) {
+            try {
+                const manifestFolder = getK8sManifestFolder();
+                for (const module of modules) {
+                    await resolveK8sManifestFolder(module.modulePath, manifestFolder, folderPath);
+                }
+            } catch (error) {
+                return this.handleSdkError("validate Kubernetes manifest folders", error);
+            }
+        }
+
         if (!skipDockerfile) {
             for (const module of modules) {
                 reportProgress(l10n.t("Generating Dockerfile for {0}...", module.name));

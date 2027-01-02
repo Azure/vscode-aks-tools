@@ -7,6 +7,7 @@ import * as os from "os";
 import * as vscode from "vscode";
 import * as sinon from "sinon";
 import metadata from "../../../../package.json";
+import { logger } from "../../../commands/aksContainerAssist/logger";
 import {
     scanForDockerfiles,
     scanForK8sManifests,
@@ -163,14 +164,14 @@ describe("Container Assist manifest containment", () => {
         assert.ok(!fs.existsSync(path.join(outside, "missing.yaml")));
     });
 
-    it("replaces hard links without overwriting their external target", async () => {
+    it("rejects hard links without overwriting their external target", async () => {
         fs.mkdirSync(path.join(moduleRoot, "k8s"));
         const sentinel = path.join(outside, "deployment.yaml");
         fs.writeFileSync(sentinel, yaml);
         fs.linkSync(sentinel, path.join(moduleRoot, "k8s", "deployment.yaml"));
-        const destination = await writeK8sManifest(moduleRoot, "k8s", "deployment.yaml", "replacement");
+        await assert.rejects(writeK8sManifest(moduleRoot, "k8s", "deployment.yaml", "replacement"), /single link/);
         assert.strictEqual(fs.readFileSync(sentinel, "utf8"), yaml);
-        assert.strictEqual(fs.readFileSync(destination, "utf8"), "replacement");
+        assert.strictEqual(fs.readFileSync(path.join(moduleRoot, "k8s", "deployment.yaml"), "utf8"), yaml);
     });
 
     it("preserves private manifest permissions and creates new manifests privately", async function () {
@@ -178,12 +179,14 @@ describe("Container Assist manifest containment", () => {
         const destination = await writeK8sManifest(moduleRoot, "k8s", "secret.yaml", yaml);
         assert.strictEqual(fs.statSync(destination).mode & 0o777, 0o600);
         fs.chmodSync(destination, 0o600);
+        const inode = fs.statSync(destination).ino;
         await writeK8sManifest(moduleRoot, "k8s", "secret.yaml", "updated");
+        assert.strictEqual(fs.statSync(destination).ino, inode);
         assert.strictEqual(fs.statSync(destination).mode & 0o777, 0o600);
         assert.strictEqual(fs.readFileSync(destination, "utf8"), "updated");
     });
 
-    it("closes and removes a partially written temporary file on failure", async () => {
+    it("closes and removes a partially written new file on failure", async () => {
         const open = fsp.open;
         const failure = new Error("simulated write failure");
         let close: sinon.SinonSpy | undefined;
@@ -210,12 +213,71 @@ describe("Container Assist manifest containment", () => {
         sinon.assert.notCalled(unlink);
     });
 
-    it("preserves a rename error when temporary cleanup also fails", async () => {
-        const failure = new Error("simulated rename failure");
-        sinon.stub(fsp, "rename").rejects(failure);
+    it("preserves a write error when incomplete-file cleanup also fails", async () => {
+        const failure = new Error("simulated write failure");
+        const open = fsp.open;
+        sinon.stub(fsp, "open").callsFake(async (...args: Parameters<typeof fsp.open>) => {
+            const handle = await open(...args);
+            sinon.stub(handle, "writeFile").rejects(failure);
+            return handle;
+        });
         sinon.stub(fsp, "unlink").rejects(Object.assign(new Error("cleanup failed"), { code: "EACCES" }));
         await assert.rejects(writeK8sManifest(moduleRoot, "k8s", "secret.yaml", yaml), (error) => error === failure);
-        assert.ok(!fs.existsSync(path.join(moduleRoot, "k8s", "secret.yaml")));
+        assert.strictEqual(fs.readFileSync(path.join(moduleRoot, "k8s", "secret.yaml"), "utf8"), "");
+    });
+
+    it("rejects an existing non-directory manifest folder", async () => {
+        fs.writeFileSync(path.join(moduleRoot, "k8s"), "sentinel");
+        await assert.rejects(resolveK8sManifestFolder(moduleRoot, "k8s"), /expected a directory/);
+        assert.strictEqual(fs.readFileSync(path.join(moduleRoot, "k8s"), "utf8"), "sentinel");
+    });
+
+    it("preserves read-only manifests rather than replacing them", async function () {
+        if (process.platform === "win32") this.skip();
+        fs.mkdirSync(path.join(moduleRoot, "k8s"));
+        const destination = path.join(moduleRoot, "k8s", "deployment.yaml");
+        fs.writeFileSync(destination, "protected", { mode: 0o444 });
+        try {
+            await assert.rejects(writeK8sManifest(moduleRoot, "k8s", "deployment.yaml", yaml), /read-only/);
+            assert.strictEqual(fs.readFileSync(destination, "utf8"), "protected");
+            assert.strictEqual(fs.statSync(destination).mode & 0o777, 0o444);
+        } finally {
+            fs.chmodSync(destination, 0o600);
+        }
+    });
+
+    it("preserves the existing ACL and inode when updating a manifest", async function () {
+        if (process.platform !== "darwin" && process.platform !== "linux") this.skip();
+        if (process.platform === "linux") {
+            try {
+                execFileSync("getfacl", ["--version"], { stdio: "ignore" });
+            } catch {
+                this.skip();
+            }
+        }
+        fs.mkdirSync(path.join(moduleRoot, "k8s"));
+        const destination = path.join(moduleRoot, "k8s", "secret.yaml");
+        fs.writeFileSync(destination, "original", { mode: 0o640 });
+        if (process.platform === "darwin") {
+            execFileSync("chmod", ["+a", "everyone deny read", destination]);
+        } else {
+            execFileSync("setfacl", ["-m", "u:65534:---", destination]);
+            execFileSync("setfacl", ["-m", "d:u:65534:r--", path.dirname(destination)]);
+        }
+        const acl = () =>
+            process.platform === "darwin"
+                ? execFileSync("ls", ["-le", destination], { encoding: "utf8" }).split("\n").slice(1).join("\n")
+                : execFileSync("getfacl", ["-cp", destination], { encoding: "utf8" });
+        try {
+            const before = acl();
+            const inode = fs.statSync(destination).ino;
+            await writeK8sManifest(moduleRoot, "k8s", "secret.yaml", "new");
+            assert.strictEqual(fs.statSync(destination).ino, inode);
+            assert.strictEqual(acl(), before);
+        } finally {
+            if (process.platform === "darwin") execFileSync("chmod", ["-N", destination]);
+        }
+        assert.strictEqual(fs.readFileSync(destination, "utf8"), "new");
     });
 
     it("ignores a linked .gitignore without opening its external target", async function () {
@@ -241,6 +303,16 @@ describe("Container Assist manifest containment", () => {
         fs.unlinkSync(path.join(moduleRoot, ".gitignore"));
         fs.mkdirSync(path.join(moduleRoot, ".gitignore"));
         assert.deepStrictEqual([...(await loadGitignoreDirs(moduleRoot))], []);
+    });
+
+    it("retains complete leading gitignore rules and warns about skipped rules", async () => {
+        const warn = sinon.stub(logger, "warn");
+        fs.writeFileSync(path.join(moduleRoot, ".gitignore"), `hidden/\n${"x".repeat(64 * 1024)}\nlater/\n`);
+        assert.deepStrictEqual([...(await loadGitignoreDirs(moduleRoot))], ["hidden"]);
+        sinon.assert.calledWithMatch(warn, sinon.match(/remaining rules were skipped/));
+        fs.mkdirSync(path.join(moduleRoot, "hidden"));
+        fs.writeFileSync(path.join(moduleRoot, "hidden", "deployment.yaml"), yaml);
+        assert.deepStrictEqual(await scanForK8sManifests(moduleRoot), []);
     });
 
     it("rejects dot, empty, NUL and alternate-stream output names", async () => {

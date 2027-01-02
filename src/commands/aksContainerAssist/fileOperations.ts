@@ -1,8 +1,7 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs/promises";
-import { constants } from "fs";
-import { randomUUID } from "crypto";
+import { constants, Stats } from "fs";
 import { ExistingFilesCheckResult } from "./types";
 import { logger } from "./logger";
 
@@ -86,7 +85,21 @@ export async function resolveK8sManifestFolder(
     const folder = path.resolve(moduleRoot, ...segments);
     if (folder === moduleRoot) throw new Error("Invalid k8sManifestFolder: expected a subfolder of the module.");
     await validateManifestPath(moduleRoot, folder);
+    try {
+        if (!(await fs.lstat(folder)).isDirectory()) {
+            throw new Error("Invalid k8sManifestFolder: expected a directory.");
+        }
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     return folder;
+}
+
+function validateWritableManifest(stat: Stats): void {
+    if (!stat.isFile() || stat.nlink !== 1) {
+        throw new Error("Invalid Kubernetes manifest destination: expected a regular file with a single link.");
+    }
+    if ((stat.mode & 0o222) === 0) throw new Error("Kubernetes manifest destination is read-only.");
 }
 
 /** Preflight a generated filename and its destination without changing the filesystem. */
@@ -104,16 +117,15 @@ export async function resolveK8sManifestPath(
     const destination = path.join(folder, basename);
     await validateManifestPath(path.resolve(modulePath), destination);
     try {
-        if (!(await fs.lstat(destination)).isFile()) {
-            throw new Error("Invalid Kubernetes manifest destination: expected a regular file.");
-        }
+        validateWritableManifest(await fs.lstat(destination));
+        await fs.access(destination, constants.W_OK);
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     return destination;
 }
 
-/** Write via a fresh file so an existing file/hard link is replaced, not truncated. */
+/** Preserve existing inode access controls; refuse links before modifying content. */
 export async function writeK8sManifest(
     modulePath: string,
     folderName: string,
@@ -123,31 +135,32 @@ export async function writeK8sManifest(
 ): Promise<string> {
     const destination = await resolveK8sManifestPath(modulePath, folderName, filename, repositoryPath);
     const folder = path.dirname(destination);
-    // Keep private manifests private; new files may also contain Secret data.
-    let mode = 0o600;
-    try {
-        mode = (await fs.lstat(destination)).mode & 0o777;
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
     await ensureDirectory(folder);
     await resolveK8sManifestFolder(modulePath, folderName, repositoryPath);
-    const temporary = path.join(folder, `.aks-manifest-${randomUUID()}.tmp`);
     let created = false;
+    let written = false;
     let handle: fs.FileHandle | undefined;
     try {
-        handle = await fs.open(temporary, "wx", mode);
-        created = true;
+        try {
+            handle = await fs.open(destination, "wx", 0o600);
+            created = true;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            await resolveK8sManifestPath(modulePath, folderName, filename, repositoryPath);
+            // No O_TRUNC: verify the opened inode before any content changes.
+            handle = await fs.open(destination, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        }
+        validateWritableManifest(await handle.stat());
         await handle.writeFile(content, "utf8");
+        await handle.truncate(Buffer.byteLength(content, "utf8"));
         await handle.close();
         handle = undefined;
-        await validateManifestPath(path.resolve(modulePath), destination);
-        await fs.rename(temporary, destination);
+        written = true;
     } finally {
-        await handle?.close().catch(() => logger.warn("Unable to close temporary manifest file."));
-        if (created) {
-            await fs.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
-                if (error.code !== "ENOENT") logger.warn("Unable to remove temporary manifest file.");
+        await handle?.close().catch(() => logger.warn("Unable to close manifest file."));
+        if (created && !written) {
+            await fs.unlink(destination).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT") logger.warn("Unable to remove incomplete manifest file.");
             });
         }
     }
@@ -246,7 +259,7 @@ export async function loadGitignoreDirs(rootPath: string): Promise<Set<string>> 
         let content: string;
         try {
             const stat = await handle.stat();
-            if (!stat.isFile() || stat.size > limit) return dirs;
+            if (!stat.isFile()) return dirs;
             const buffer = Buffer.alloc(limit + 1);
             let length = 0;
             while (length < buffer.length) {
@@ -254,8 +267,13 @@ export async function loadGitignoreDirs(rootPath: string): Promise<Set<string>> 
                 if (bytesRead === 0) break;
                 length += bytesRead;
             }
-            if (length > limit) return dirs;
-            content = buffer.subarray(0, length).toString("utf8");
+            if (length > limit) {
+                logger.warn(".gitignore exceeds 64 KiB; remaining rules were skipped.");
+                const prefix = buffer.subarray(0, limit);
+                content = prefix.subarray(0, prefix.lastIndexOf(10) + 1).toString("utf8");
+            } else {
+                content = buffer.subarray(0, length).toString("utf8");
+            }
         } finally {
             await handle.close();
         }
