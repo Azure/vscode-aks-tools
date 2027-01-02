@@ -27,6 +27,7 @@ import {
     writeFile,
     getK8sManifestFolder,
     resolveK8sManifestFolder,
+    resolveK8sManifestPath,
     writeK8sManifest,
     isExcludedModulePath,
     getEffectiveExcludedDirs,
@@ -259,6 +260,10 @@ export class ContainerAssistService {
                 return manifestsContent;
             }
 
+            // Reject the complete set before replacing any existing manifest.
+            for (const manifest of manifestsContent.result) {
+                await resolveK8sManifestPath(modulePath, manifestFolder, manifest.filename, repositoryPath);
+            }
             const manifestPaths: string[] = [];
             for (const manifest of manifestsContent.result) {
                 const manifestPath = await writeK8sManifest(

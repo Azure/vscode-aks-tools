@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs/promises";
+import { constants } from "fs";
 import { randomUUID } from "crypto";
 import { ExistingFilesCheckResult } from "./types";
 import { logger } from "./logger";
@@ -88,12 +89,11 @@ export async function resolveK8sManifestFolder(
     return folder;
 }
 
-/** Write via a fresh file so an existing file/hard link is replaced, not truncated. */
-export async function writeK8sManifest(
+/** Preflight a generated filename and its destination without changing the filesystem. */
+export async function resolveK8sManifestPath(
     modulePath: string,
     folderName: string,
     filename: string,
-    content: string,
     repositoryPath: string = modulePath,
 ): Promise<string> {
     const basename = path.posix.basename(filename.replace(/\\/g, "/"));
@@ -103,19 +103,51 @@ export async function writeK8sManifest(
     const folder = await resolveK8sManifestFolder(modulePath, folderName, repositoryPath);
     const destination = path.join(folder, basename);
     await validateManifestPath(path.resolve(modulePath), destination);
+    try {
+        if (!(await fs.lstat(destination)).isFile()) {
+            throw new Error("Invalid Kubernetes manifest destination: expected a regular file.");
+        }
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    return destination;
+}
+
+/** Write via a fresh file so an existing file/hard link is replaced, not truncated. */
+export async function writeK8sManifest(
+    modulePath: string,
+    folderName: string,
+    filename: string,
+    content: string,
+    repositoryPath: string = modulePath,
+): Promise<string> {
+    const destination = await resolveK8sManifestPath(modulePath, folderName, filename, repositoryPath);
+    const folder = path.dirname(destination);
+    // Keep private manifests private; new files may also contain Secret data.
+    let mode = 0o600;
+    try {
+        mode = (await fs.lstat(destination)).mode & 0o777;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     await ensureDirectory(folder);
     await resolveK8sManifestFolder(modulePath, folderName, repositoryPath);
     const temporary = path.join(folder, `.aks-manifest-${randomUUID()}.tmp`);
     let created = false;
+    let handle: fs.FileHandle | undefined;
     try {
-        await fs.writeFile(temporary, content, { encoding: "utf8", flag: "wx" });
+        handle = await fs.open(temporary, "wx", mode);
         created = true;
+        await handle.writeFile(content, "utf8");
+        await handle.close();
+        handle = undefined;
         await validateManifestPath(path.resolve(modulePath), destination);
         await fs.rename(temporary, destination);
     } finally {
+        await handle?.close().catch(() => logger.warn("Unable to close temporary manifest file."));
         if (created) {
             await fs.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
-                if (error.code !== "ENOENT") throw error;
+                if (error.code !== "ENOENT") logger.warn("Unable to remove temporary manifest file.");
             });
         }
     }
@@ -205,7 +237,28 @@ export async function loadGitignoreDirs(rootPath: string): Promise<Set<string>> 
     const dirs = new Set<string>();
 
     try {
-        const content = await fs.readFile(path.join(rootPath, ".gitignore"), "utf-8");
+        const ignorePath = path.join(rootPath, ".gitignore");
+        await validateManifestPath(path.resolve(rootPath), path.resolve(ignorePath));
+        if (!(await fs.lstat(ignorePath)).isFile()) return dirs;
+        // Bound metadata reads; never open a pre-existing link, device, or FIFO.
+        const limit = 64 * 1024;
+        const handle = await fs.open(ignorePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        let content: string;
+        try {
+            const stat = await handle.stat();
+            if (!stat.isFile() || stat.size > limit) return dirs;
+            const buffer = Buffer.alloc(limit + 1);
+            let length = 0;
+            while (length < buffer.length) {
+                const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null);
+                if (bytesRead === 0) break;
+                length += bytesRead;
+            }
+            if (length > limit) return dirs;
+            content = buffer.subarray(0, length).toString("utf8");
+        } finally {
+            await handle.close();
+        }
 
         for (const raw of content.split(/\r?\n/)) {
             const line = raw.trim();

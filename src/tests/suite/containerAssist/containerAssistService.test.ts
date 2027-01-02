@@ -79,7 +79,14 @@ describe("ContainerAssistService", () => {
     });
 
     describe("generateManifests", () => {
-        for (const mode of ["traversal", "directory-link", "file-link", "safe"] as const) {
+        for (const mode of [
+            "traversal",
+            "directory-link",
+            "file-link",
+            "later-link",
+            "later-directory",
+            "safe",
+        ] as const) {
             it(`contains generated writes for ${mode} destinations`, async function () {
                 if (mode === "file-link" && process.platform === "win32") this.skip();
                 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "service-manifests-"));
@@ -96,6 +103,18 @@ describe("ContainerAssistService", () => {
                             path.join(modulePath, "k8s"),
                             process.platform === "win32" ? "junction" : "dir",
                         );
+                    } else if (mode === "later-link" || mode === "later-directory") {
+                        fs.mkdirSync(path.join(modulePath, "k8s"));
+                        fs.writeFileSync(path.join(modulePath, "k8s", "deployment.yaml"), "original deployment");
+                        if (mode === "later-link") {
+                            fs.symlinkSync(
+                                outside,
+                                path.join(modulePath, "k8s", "service.yaml"),
+                                process.platform === "win32" ? "junction" : "dir",
+                            );
+                        } else {
+                            fs.mkdirSync(path.join(modulePath, "k8s", "service.yaml"));
+                        }
                     } else if (mode === "file-link") {
                         fs.mkdirSync(path.join(modulePath, "k8s"));
                         fs.symlinkSync(sentinel, path.join(modulePath, "k8s", "deployment.yaml"));
@@ -114,7 +133,7 @@ describe("ContainerAssistService", () => {
                     sandbox.stub(prompts, "buildK8sManifestUserPrompt").returns("test prompt");
                     sandbox.stub(service.lmClient, "sendRequestWithTools").resolves({
                         succeeded: true,
-                        result: '<content filename="deployment.yaml">apiVersion: v1\nkind: ConfigMap\n</content>',
+                        result: '<content filename="deployment.yaml">apiVersion: v1\nkind: ConfigMap\n</content><content filename="service.yaml">apiVersion: v1\nkind: Service\n</content>',
                     });
                     const result = await service.generateManifests(
                         modulePath,
@@ -126,12 +145,29 @@ describe("ContainerAssistService", () => {
                         assert.ok(result.succeeded, result.succeeded ? "" : result.error);
                         assert.deepStrictEqual(result.result, [
                             path.join(modulePath, "deploy", "k8s", "deployment.yaml"),
+                            path.join(modulePath, "deploy", "k8s", "service.yaml"),
                         ]);
                         assert.ok(fs.readFileSync(result.result[0], "utf8").includes("kind: ConfigMap"));
                     } else {
                         assert.ok(!result.succeeded);
-                        assert.ok(result.error.includes("Invalid k8sManifestFolder"));
-                        if (mode !== "file-link") sinon.assert.notCalled(generate);
+                        assert.ok(
+                            result.error.includes(
+                                mode === "later-directory"
+                                    ? "Invalid Kubernetes manifest destination"
+                                    : "Invalid k8sManifestFolder",
+                            ),
+                        );
+                        if (mode === "traversal" || mode === "directory-link") sinon.assert.notCalled(generate);
+                        if (mode === "later-link" || mode === "later-directory") {
+                            assert.strictEqual(
+                                fs.readFileSync(path.join(modulePath, "k8s", "deployment.yaml"), "utf8"),
+                                "original deployment",
+                            );
+                            assert.deepStrictEqual(fs.readdirSync(path.join(modulePath, "k8s")).sort(), [
+                                "deployment.yaml",
+                                "service.yaml",
+                            ]);
+                        }
                     }
                     assert.strictEqual(fs.readFileSync(sentinel, "utf8"), "outside sentinel");
                     assert.deepStrictEqual(fs.readdirSync(outside), ["deployment.yaml"]);

@@ -1,6 +1,8 @@
 import * as assert from "assert";
 import * as path from "path";
 import * as fs from "fs";
+import fsp from "fs/promises";
+import { execFileSync } from "child_process";
 import * as os from "os";
 import * as vscode from "vscode";
 import * as sinon from "sinon";
@@ -169,6 +171,76 @@ describe("Container Assist manifest containment", () => {
         const destination = await writeK8sManifest(moduleRoot, "k8s", "deployment.yaml", "replacement");
         assert.strictEqual(fs.readFileSync(sentinel, "utf8"), yaml);
         assert.strictEqual(fs.readFileSync(destination, "utf8"), "replacement");
+    });
+
+    it("preserves private manifest permissions and creates new manifests privately", async function () {
+        if (process.platform === "win32") this.skip();
+        const destination = await writeK8sManifest(moduleRoot, "k8s", "secret.yaml", yaml);
+        assert.strictEqual(fs.statSync(destination).mode & 0o777, 0o600);
+        fs.chmodSync(destination, 0o600);
+        await writeK8sManifest(moduleRoot, "k8s", "secret.yaml", "updated");
+        assert.strictEqual(fs.statSync(destination).mode & 0o777, 0o600);
+        assert.strictEqual(fs.readFileSync(destination, "utf8"), "updated");
+    });
+
+    it("closes and removes a partially written temporary file on failure", async () => {
+        const open = fsp.open;
+        const failure = new Error("simulated write failure");
+        let close: sinon.SinonSpy | undefined;
+        sinon.stub(fsp, "open").callsFake(async (...args: Parameters<typeof fsp.open>) => {
+            const handle = await open(...args);
+            close = sinon.spy(handle, "close");
+            const write = handle.writeFile.bind(handle);
+            sinon.stub(handle, "writeFile").callsFake(async () => {
+                await write("partial secret");
+                throw failure;
+            });
+            return handle;
+        });
+        await assert.rejects(writeK8sManifest(moduleRoot, "k8s", "secret.yaml", yaml), (error) => error === failure);
+        assert.ok(close?.calledOnce);
+        assert.deepStrictEqual(fs.readdirSync(path.join(moduleRoot, "k8s")), []);
+    });
+
+    it("does not unlink a file it failed to open exclusively", async () => {
+        const unlink = sinon.spy(fsp, "unlink");
+        const failure = Object.assign(new Error("already exists"), { code: "EEXIST" });
+        sinon.stub(fsp, "open").rejects(failure);
+        await assert.rejects(writeK8sManifest(moduleRoot, "k8s", "secret.yaml", yaml), (error) => error === failure);
+        sinon.assert.notCalled(unlink);
+    });
+
+    it("preserves a rename error when temporary cleanup also fails", async () => {
+        const failure = new Error("simulated rename failure");
+        sinon.stub(fsp, "rename").rejects(failure);
+        sinon.stub(fsp, "unlink").rejects(Object.assign(new Error("cleanup failed"), { code: "EACCES" }));
+        await assert.rejects(writeK8sManifest(moduleRoot, "k8s", "secret.yaml", yaml), (error) => error === failure);
+        assert.ok(!fs.existsSync(path.join(moduleRoot, "k8s", "secret.yaml")));
+    });
+
+    it("ignores a linked .gitignore without opening its external target", async function () {
+        if (process.platform === "win32") this.skip();
+        fs.writeFileSync(path.join(outside, "ignore"), "hidden\n");
+        fs.symlinkSync(path.join(outside, "ignore"), path.join(moduleRoot, ".gitignore"));
+        const open = sinon.spy(fsp, "open");
+        assert.deepStrictEqual([...(await loadGitignoreDirs(moduleRoot))], []);
+        sinon.assert.notCalled(open);
+    });
+
+    it("ignores a FIFO .gitignore without opening it", async function () {
+        if (process.platform === "win32") this.skip();
+        execFileSync("mkfifo", [path.join(moduleRoot, ".gitignore")]);
+        const open = sinon.spy(fsp, "open");
+        assert.deepStrictEqual([...(await loadGitignoreDirs(moduleRoot))], []);
+        sinon.assert.notCalled(open);
+    });
+
+    it("bounds .gitignore reads and ignores non-regular metadata", async () => {
+        fs.writeFileSync(path.join(moduleRoot, ".gitignore"), "x".repeat(64 * 1024 + 1));
+        assert.deepStrictEqual([...(await loadGitignoreDirs(moduleRoot))], []);
+        fs.unlinkSync(path.join(moduleRoot, ".gitignore"));
+        fs.mkdirSync(path.join(moduleRoot, ".gitignore"));
+        assert.deepStrictEqual([...(await loadGitignoreDirs(moduleRoot))], []);
     });
 
     it("rejects dot, empty, NUL and alternate-stream output names", async () => {
