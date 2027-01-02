@@ -13,6 +13,11 @@ import * as subscriptions from "../../commands/utils/subscriptions";
 import * as clusterfilter from "../../commands/utils/clusterfilter";
 import * as clusters from "../../commands/utils/clusters";
 import { ReadyAzureSessionProvider } from "../../auth/types";
+import * as privateDirectory from "../../commands/utils/privateTempDirectory";
+import * as shell from "../../commands/utils/shell";
+import * as executable from "../../commands/utils/kubectlExecutable";
+import { kubectlProcessRunner } from "../../commands/utils/kubectlProcess";
+import { tmpdir } from "os";
 
 describe("KAITO private deployment inputs", () => {
     afterEach(() => sinon.restore());
@@ -100,6 +105,100 @@ describe("KAITO private deployment inputs", () => {
             succeeded: false,
             error: "deployment failed",
         });
+    });
+
+    for (const sensitiveStdin of [true, false]) {
+        it(`uses the real kubectl wrapper for diagnostic redaction=${sensitiveStdin}`, async () => {
+            sinon.stub(executable, "getKubectlSettings").returns({} as never);
+            sinon.stub(executable, "resolveKubectlInvocation").resolves({} as never);
+            const execute = sinon.stub(kubectlProcessRunner, "execute").resolves({
+                code: 1,
+                stdout: "",
+                stderr: "Workspace validation failed: sentinel-detail",
+            });
+            const api = { api: {} } as k8s.APIAvailable<k8s.KubectlV1>;
+            const result = await helpers.deployModel("manifest", api, "/test/config", { sensitiveStdin });
+            assert.ok(!result.succeeded);
+            assert.strictEqual(result.error.includes("sentinel-detail"), !sensitiveStdin);
+            execute.rejects(new Error("sentinel-execution-error"));
+            const rejected = await helpers.deployModel("manifest", api, "/test/config", { sensitiveStdin });
+            assert.ok(!rejected.succeeded);
+            assert.strictEqual(rejected.error.includes("sentinel-execution-error"), !sensitiveStdin);
+        });
+    }
+
+    it("establishes Windows ACLs before opening a credential file and fails closed", async () => {
+        const platform = process.platform;
+        const mkdtemp = fs.mkdtemp;
+        let directory = "";
+        sinon.stub(fs, "mkdtemp").callsFake(async (...args: Parameters<typeof fs.mkdtemp>) => {
+            directory = String(await mkdtemp(...args));
+            return directory;
+        });
+        // Restore the native platform inside the ACL stub so native cleanup works.
+        const platformStub = sinon.stub(process, "platform").value("win32");
+        const open = sinon.spy(fs, "open");
+        sinon.stub(privateDirectory, "protectWindowsTempDirectory").callsFake(async () => {
+            platformStub.value(platform);
+            sinon.assert.notCalled(open);
+            throw new Error("ACL rejected");
+        });
+        const callback = sinon.stub();
+        await assert.rejects(withPrivateTempFile("sentinel", callback), /ACL rejected/);
+        sinon.assert.notCalled(callback);
+        sinon.assert.notCalled(open);
+        await assert.rejects(fs.stat(directory), { code: "ENOENT" });
+    });
+
+    it("uses a fixed Windows script and keeps paths out of script source", async () => {
+        sinon.stub(process, "env").value({ ...process.env, SystemRoot: "C:\\Windows" });
+        const exec = sinon
+            .stub(shell, "execFile")
+            .resolves({ succeeded: true, result: { code: 0, stdout: "", stderr: "" } });
+        const hostilePath = "C:\\Temp\\a'; unexpected-command; '";
+        await privateDirectory.protectWindowsTempDirectory(hostilePath);
+        assert.strictEqual(exec.firstCall.args[0], "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        assert.ok(!exec.firstCall.args[1].join(" ").includes(hostilePath));
+        assert.strictEqual(exec.firstCall.args[2]?.envAdditions?.AKS_PRIVATE_TEMP_DIRECTORY, hostilePath);
+        exec.resolves({ succeeded: false, error: "ACL failure" });
+        await assert.rejects(privateDirectory.protectWindowsTempDirectory(hostilePath), /credentials were not written/);
+    });
+
+    it("removes inherited Windows read access before creating credentials", async function () {
+        if (process.platform !== "win32") this.skip();
+        this.timeout(30_000);
+        const parent = await fs.mkdtemp(path.join(tmpdir(), "aks-acl-test-"));
+        const systemRoot = process.env.SystemRoot!;
+        try {
+            const granted = await shell.execFile(path.join(systemRoot, "System32", "icacls.exe"), [
+                parent,
+                "/grant",
+                "*S-1-1-0:(OI)(CI)RX",
+            ]);
+            assert.ok(granted.succeeded);
+            sinon.stub(fs, "mkdtemp").callsFake(async () => {
+                const directory = path.join(parent, "private");
+                await fs.mkdir(directory);
+                return directory;
+            });
+            await withPrivateTempFile("sentinel", async (filename) => {
+                const script = `$ErrorActionPreference='Stop'; $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; foreach ($p in @($env:AKS_ACL_FILE,(Split-Path -Parent $env:AKS_ACL_FILE))) { $acl=Get-Acl -LiteralPath $p; $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])); if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid -or $rules[0].AccessControlType -ne 'Allow') { throw 'Unexpected ACL' } }`;
+                const checked = await shell.execFile(
+                    path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+                    [
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-EncodedCommand",
+                        Buffer.from(script, "utf16le").toString("base64"),
+                    ],
+                    { envAdditions: { AKS_ACL_FILE: filename } },
+                );
+                assert.ok(checked.succeeded, checked.succeeded ? "" : checked.error);
+            });
+            assert.deepStrictEqual(await fs.readdir(parent), []);
+        } finally {
+            await fs.rm(parent, { recursive: true, force: true });
+        }
     });
 
     for (const outcome of ["success", "failure", "throw"] as const) {

@@ -200,10 +200,11 @@ export async function deployModel(
     yaml: string,
     kubectl: k8s.APIAvailable<k8s.KubectlV1>,
     kubeConfigFilePath: string,
+    options: { sensitiveStdin?: boolean } = {},
 ): Promise<Errorable<KubectlV1.ShellResult>> {
     const kubectlresult = await invokeKubectlCommandArgs(kubectl, kubeConfigFilePath, ["apply", "-f", "-"], undefined, {
         stdin: yaml,
-        sensitiveStdin: true,
+        sensitiveStdin: options.sensitiveStdin ?? true,
     });
     if (failed(kubectlresult)) {
         return { succeeded: false, error: kubectlresult.error };

@@ -191,7 +191,10 @@ export class KaitoManagePanelDataProvider implements PanelDataProvider<"kaitoMan
 
             // Redeploy the workspace
             await longRunning(`Re-deploying '${modelName}'`, async () => {
-                const deploymentResult = await deployModel(modelYaml, this.kubectl, this.kubeConfigFilePath);
+                // Generated Workspace CR: retain actionable kubectl validation diagnostics.
+                const deploymentResult = await deployModel(modelYaml, this.kubectl, this.kubeConfigFilePath, {
+                    sensitiveStdin: false,
+                });
                 if (failed(deploymentResult)) {
                     vscode.window.showErrorMessage(
                         l10n.t(`Error deploying '{0}': {1}`, modelName, deploymentResult.error),
