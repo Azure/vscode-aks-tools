@@ -300,7 +300,10 @@ export class KaitoModelsPanelDataProvider implements PanelDataProvider<"kaitoMod
                 return;
             }
             // Deploying model
-            const deploymentResult = await deployModel(yaml, this.kubectl, this.kubeConfigFilePath);
+            // Generated Workspace CR: retain actionable kubectl validation diagnostics.
+            const deploymentResult = await deployModel(yaml, this.kubectl, this.kubeConfigFilePath, {
+                sensitiveStdin: false,
+            });
             if (failed(deploymentResult)) {
                 vscode.window.showErrorMessage(
                     l10n.t(`Error deploying 'workspace-{0}': {1}`, model, deploymentResult.error),
