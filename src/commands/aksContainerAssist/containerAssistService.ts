@@ -25,8 +25,10 @@ import { extractContent, parseManifestsFromLMResponse, fixManifestImageReference
 import {
     checkExistingFiles,
     writeFile,
-    ensureDirectory,
     getK8sManifestFolder,
+    resolveK8sManifestFolder,
+    resolveK8sManifestPath,
+    writeK8sManifest,
     isExcludedModulePath,
     getEffectiveExcludedDirs,
 } from "./fileOperations";
@@ -218,6 +220,8 @@ export class ContainerAssistService {
 
         try {
             const targetNamespace = namespace || "default";
+            const manifestFolder = getK8sManifestFolder();
+            await resolveK8sManifestFolder(modulePath, manifestFolder, repositoryPath);
 
             const requestParams = {
                 manifestType: "kubernetes" as const,
@@ -256,14 +260,19 @@ export class ContainerAssistService {
                 return manifestsContent;
             }
 
-            const k8sFolder = path.join(modulePath, getK8sManifestFolder());
-            await ensureDirectory(k8sFolder);
-
+            // Reject the complete set before replacing any existing manifest.
+            for (const manifest of manifestsContent.result) {
+                await resolveK8sManifestPath(modulePath, manifestFolder, manifest.filename, repositoryPath);
+            }
             const manifestPaths: string[] = [];
             for (const manifest of manifestsContent.result) {
-                const basename = path.basename(manifest.filename);
-                const manifestPath = path.join(k8sFolder, basename);
-                await writeFile(manifestPath, manifest.content);
+                const manifestPath = await writeK8sManifest(
+                    modulePath,
+                    manifestFolder,
+                    manifest.filename,
+                    manifest.content,
+                    repositoryPath,
+                );
                 manifestPaths.push(manifestPath);
             }
 
@@ -363,6 +372,17 @@ export class ContainerAssistService {
 
         const allGeneratedFiles: string[] = [];
         const allManifestPaths: string[] = [];
+
+        if (!skipK8sManifests) {
+            try {
+                const manifestFolder = getK8sManifestFolder();
+                for (const module of modules) {
+                    await resolveK8sManifestFolder(module.modulePath, manifestFolder, folderPath);
+                }
+            } catch (error) {
+                return this.handleSdkError("validate Kubernetes manifest folders", error);
+            }
+        }
 
         if (!skipDockerfile) {
             for (const module of modules) {

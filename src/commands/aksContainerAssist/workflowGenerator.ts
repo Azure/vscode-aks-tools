@@ -26,7 +26,6 @@ import {
     scanForK8sManifests,
     scanForDockerfiles,
     scanManifestsForModulePaths,
-    getK8sManifestFolder,
 } from "./fileOperations";
 import { logger } from "./logger";
 import type { AzureContext } from "./azureSelections";
@@ -278,7 +277,7 @@ async function collectMultiContainerWorkflowConfiguration(
 
     // Map module path -> manifests, scanned in parallel for all selected services.
     const moduleScanRoots = selected.map((s) => path.dirname(path.resolve(projectRoot, s.dockerfileRelToProject)));
-    const manifestsByModule = await scanManifestsForModulePaths(moduleScanRoots);
+    const manifestsByModule = await scanManifestsForModulePaths(moduleScanRoots, undefined, projectRoot);
 
     const containers: ContainerJobConfig[] = [];
 
@@ -761,10 +760,12 @@ async function detectK8sManifests(workspaceRoot: string, projectRoot: string): P
         return { succeeded: true, result: hits };
     }
 
-    const manifestFolder = getK8sManifestFolder();
-    const scanRoots = Array.from(new Set(analysis.result.modules.map((m) => path.join(m.modulePath, manifestFolder))));
-    const results = await Promise.all(scanRoots.map((root) => scanForK8sManifests(root)));
-    return { succeeded: true, result: Array.from(new Set(results.flat())) };
+    const results = await scanManifestsForModulePaths(
+        analysis.result.modules.map((m) => m.modulePath),
+        undefined,
+        projectRoot,
+    );
+    return { succeeded: true, result: Array.from(new Set([...results.values()].flat())) };
 }
 
 /**

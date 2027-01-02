@@ -66,13 +66,15 @@ describe("binary download version validation", () => {
 describe("binary download workspace trust", () => {
     it("ignores workspace-defined executable release tags in Restricted Mode", () => {
         assert.strictEqual(metadata.capabilities.untrustedWorkspaces.supported, "limited");
-        assert.deepStrictEqual(metadata.capabilities.untrustedWorkspaces.restrictedConfigurations, [
+        for (const setting of [
             "azure.kubelogin.releaseTag",
             "azure.kubectlgadget.releaseTag",
             "aks.drafttool.releaseTag",
             "aks.retinatool.releaseTag",
             "aks.aksmcpserver.releaseTag",
-        ]);
+        ]) {
+            assert.ok(metadata.capabilities.untrustedWorkspaces.restrictedConfigurations.includes(setting));
+        }
     });
 });
 
