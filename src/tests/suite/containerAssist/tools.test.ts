@@ -67,6 +67,41 @@ describe("Container Assist tool canonical boundaries", () => {
         assert.ok(!result.includes("host-config.txt"));
     });
 
+    it("rejects case-distinct canonical siblings even with Windows-style case folding", async () => {
+        // Model realpath output from a case-sensitive filesystem on every CI OS,
+        // including Windows runners whose temp directory is case-insensitive.
+        const realRoot = await fsp.realpath(root);
+        const sibling = path.join(path.dirname(realRoot), "WORKSPACE");
+        const realpath = fsp.realpath;
+        sinon.stub(fsp, "realpath").callsFake(async (target) => {
+            if (String(target) === path.join(root, "alias")) return sibling;
+            if (String(target) === path.join(root, "alias", "config.txt")) return path.join(sibling, "config.txt");
+            return realpath(target);
+        });
+        assert.ok(
+            (await handleReadProjectFile({ path: "alias/config.txt" }, root)).startsWith("Refused: path traversal"),
+        );
+        assert.ok((await handleListDirectory({ path: "alias" }, root)).startsWith("Refused: path traversal"));
+        assert.ok((await handleReadProjectFile({ path: "index.ts" }, root)).includes("SAFE_PROJECT_CONTENT"));
+    });
+
+    it("rejects a real link to a case-distinct sibling on case-sensitive filesystems", async function () {
+        const sibling = path.join(temp, "WORKSPACE");
+        try {
+            fs.mkdirSync(sibling);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") this.skip();
+            throw error;
+        }
+        fs.writeFileSync(path.join(sibling, "config.txt"), "CASE_SIBLING_SENTINEL");
+        linkDirectory(sibling, path.join(root, "alias"));
+        assert.ok(
+            (await handleReadProjectFile({ path: "alias/config.txt" }, root)).startsWith("Refused: path traversal"),
+        );
+        assert.ok((await handleListDirectory({ path: "alias" }, root)).startsWith("Refused: path traversal"));
+        assert.ok(!(await handleListDirectory({ path: "." }, root)).includes("config.txt"));
+    });
+
     it("allows safe directory aliases and bounds cycles", async () => {
         fs.mkdirSync(path.join(root, "src"));
         fs.writeFileSync(path.join(root, "src", "app.ts"), "SAFE_ALIAS_CONTENT");

@@ -87,7 +87,11 @@ function isPathTraversal(relativePath: string, workspaceRoot: string): boolean {
 /** The caller pins the canonical root once for the entire tool invocation. */
 async function resolveWithinWorkspace(targetPath: string, realWorkspaceRoot: string): Promise<string | undefined> {
     const realPath = await fs.realpath(targetPath);
-    return isOutsideRoot(realWorkspaceRoot, realPath) ? undefined : realPath;
+    // Both paths come from realpath, so compare their canonical spelling exactly.
+    // Windows path.relative folds case even on case-sensitive NTFS directories,
+    // incorrectly admitting a case-distinct sibling (e.g. app vs APP).
+    const rootPrefix = realWorkspaceRoot.endsWith(path.sep) ? realWorkspaceRoot : `${realWorkspaceRoot}${path.sep}`;
+    return realPath === realWorkspaceRoot || realPath.startsWith(rootPrefix) ? realPath : undefined;
 }
 
 async function toolExcludedDirs(realWorkspaceRoot: string): Promise<Set<string>> {
