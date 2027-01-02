@@ -2,6 +2,7 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs";
+import fsp from "fs/promises";
 import * as os from "os";
 import * as sinon from "sinon";
 import { execFileSync } from "child_process";
@@ -20,7 +21,9 @@ describe("Container Assist tool canonical boundaries", () => {
     let temp: string;
     let root: string;
     let outside: string;
+    let directoryLinks: string[];
     beforeEach(() => {
+        directoryLinks = [];
         temp = fs.mkdtempSync(path.join(os.tmpdir(), "tool-boundary-"));
         root = path.join(temp, "workspace");
         outside = path.join(temp, "workspace-other");
@@ -31,11 +34,13 @@ describe("Container Assist tool canonical boundaries", () => {
     });
     afterEach(() => {
         sinon.restore();
+        for (const link of directoryLinks.reverse()) fs.unlinkSync(link);
         fs.rmSync(temp, { recursive: true, force: true });
     });
 
     function linkDirectory(target: string, link: string) {
         fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+        directoryLinks.push(link);
     }
 
     it("rejects external directory links for reads and listings through the tool dispatcher", async () => {
@@ -85,6 +90,74 @@ describe("Container Assist tool canonical boundaries", () => {
         assert.ok((await handleReadProjectFile({ path: "..foo.ts" }, root)).includes("SAFE_DOT_CONTENT"));
         fs.mkdirSync(path.join(root, "..docs"));
         assert.ok((await handleListDirectory({ path: "..docs" }, root)).startsWith("Directory:"));
+    });
+
+    it("supports colons in POSIX project file and directory names", async function () {
+        if (process.platform === "win32") this.skip();
+        fs.mkdirSync(path.join(root, "api:v1"));
+        fs.writeFileSync(path.join(root, "api:v1", "schema:v1.md"), "COLON_CONTENT");
+        assert.ok((await handleReadProjectFile({ path: "api:v1/schema:v1.md" }, root)).includes("COLON_CONTENT"));
+        assert.ok((await handleListDirectory({ path: "api:v1" }, root)).includes("schema:v1.md"));
+    });
+
+    it("revisits a canonical directory when a later path has more remaining depth", async () => {
+        fs.mkdirSync(path.join(root, "a"));
+        fs.mkdirSync(path.join(root, "z", "sub"), { recursive: true });
+        fs.writeFileSync(path.join(root, "z", "sub", "main.ts"), "safe");
+        linkDirectory(path.join(root, "z"), path.join(root, "a", "alias"));
+        const result = await handleListDirectory({ path: ".", maxDepth: 2 }, root);
+        assert.ok(result.includes("main.ts"), result);
+    });
+
+    it("counts rejected links against a shared traversal budget", async () => {
+        for (const directory of ["a", "b"]) {
+            fs.mkdirSync(path.join(root, directory));
+            for (let index = 0; index < 120; index++) {
+                linkDirectory(outside, path.join(root, directory, `external-${index}`));
+            }
+        }
+        const realpath = sinon.spy(fsp, "realpath");
+        const result = await handleListDirectory({ path: ".", maxDepth: 3 }, root);
+        assert.ok(result.includes("truncated at 200 entries examined"), result);
+        assert.ok(realpath.callCount <= 205, `unexpected path lookups: ${realpath.callCount}`);
+        assert.ok(!result.includes("host-config.txt"));
+    });
+
+    it("does not hide source directories with sensitive-looking names", async () => {
+        fs.mkdirSync(path.join(root, "credentials-service"));
+        fs.writeFileSync(path.join(root, "credentials-service", "main.ts"), "safe");
+        fs.writeFileSync(path.join(root, "credentials.json"), "secret");
+        const result = await handleListDirectory({ path: "." }, root);
+        assert.ok(result.includes("credentials-service/"));
+        assert.ok(result.includes("main.ts"));
+        assert.ok(!result.includes("credentials.json"));
+    });
+
+    it("lists explicitly requested build outputs but excludes aliases to ignored directories", async () => {
+        fs.mkdirSync(path.join(root, "bin", "Release", "net8.0"), { recursive: true });
+        fs.writeFileSync(path.join(root, "bin", "Release", "net8.0", "app.dll"), "safe");
+        linkDirectory(path.join(root, "bin"), path.join(root, "alias"));
+        const direct = await handleListDirectory({ path: "bin/Release" }, root);
+        assert.ok(direct.includes("net8.0/"), direct);
+        assert.ok(direct.includes("app.dll"));
+        const fromRoot = await handleListDirectory({ path: "." }, root);
+        assert.ok(!fromRoot.includes("alias/"));
+        assert.ok(!fromRoot.includes("app.dll"));
+    });
+
+    it("retains readable siblings when an aliased child cannot be listed", async () => {
+        fs.mkdirSync(path.join(root, "denied"));
+        linkDirectory(path.join(root, "denied"), path.join(root, "alias"));
+        const realDenied = fs.realpathSync(path.join(root, "denied"));
+        const readdir = fsp.readdir;
+        sinon.stub(fsp, "readdir").callsFake((async (...args: Parameters<typeof fsp.readdir>) => {
+            if (args[0] === realDenied) throw Object.assign(new Error("denied"), { code: "EACCES" });
+            return readdir(...args);
+        }) as typeof fsp.readdir);
+        const result = await handleListDirectory({ path: "." }, root);
+        assert.ok(result.startsWith("Directory:"));
+        assert.ok(result.includes("index.ts"));
+        assert.ok((await handleListDirectory({ path: "denied" }, root)).startsWith("Directory not found:"));
     });
 
     it("retains lexical rejection for absolute, parent, drive-relative, and UNC paths", async () => {
