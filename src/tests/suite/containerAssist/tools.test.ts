@@ -148,7 +148,7 @@ describe("Container Assist tool canonical boundaries", () => {
     it("retains readable siblings when an aliased child cannot be listed", async () => {
         fs.mkdirSync(path.join(root, "denied"));
         linkDirectory(path.join(root, "denied"), path.join(root, "alias"));
-        const realDenied = fs.realpathSync(path.join(root, "denied"));
+        const realDenied = await fsp.realpath(path.join(root, "denied"));
         const readdir = fsp.readdir;
         sinon.stub(fsp, "readdir").callsFake((async (...args: Parameters<typeof fsp.readdir>) => {
             if (args[0] === realDenied) throw Object.assign(new Error("denied"), { code: "EACCES" });
@@ -172,6 +172,33 @@ describe("Container Assist tool canonical boundaries", () => {
             assert.ok((await handleReadProjectFile({ path: inputPath }, root)).startsWith("Refused:"));
             assert.ok((await handleListDirectory({ path: inputPath }, root)).startsWith("Refused:"));
         }
+    });
+
+    it("avoids per-file canonical lookups for ordinary directory entries", async () => {
+        for (let index = 0; index < 150; index++) {
+            fs.writeFileSync(path.join(root, `file-${index}.ts`), "safe");
+        }
+        const realpath = sinon.spy(fsp, "realpath");
+        const stat = sinon.spy(fsp, "stat");
+        const result = await handleListDirectory({ path: ".", maxDepth: 0 }, root);
+        assert.ok(result.includes("file-149.ts"));
+        assert.ok(result.includes("index.ts"));
+        assert.ok(realpath.callCount <= 3, `unexpected path lookups: ${realpath.callCount}`);
+        sinon.assert.notCalled(stat);
+    });
+
+    it("still resolves and stats linked entries alongside ordinary files", async () => {
+        fs.mkdirSync(path.join(root, "src"));
+        linkDirectory(path.join(root, "src"), path.join(root, "alias"));
+        linkDirectory(outside, path.join(root, "external"));
+        const realAlias = await fsp.realpath(path.join(root, "src"));
+        const realpath = sinon.spy(fsp, "realpath");
+        const stat = sinon.spy(fsp, "stat");
+        const result = await handleListDirectory({ path: ".", maxDepth: 0 }, root);
+        assert.ok(result.includes("alias/"));
+        assert.ok(!result.includes("external"));
+        assert.ok(realpath.args.some(([target]) => path.basename(String(target)) === "external"));
+        sinon.assert.calledWith(stat, realAlias);
     });
 
     it("does not read a linked gitignore while preparing a directory listing", async () => {

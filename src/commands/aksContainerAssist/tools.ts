@@ -214,27 +214,35 @@ async function walkDirectory(
         return a.name.localeCompare(b.name);
     });
 
-    for (const { name } of dirEntries) {
+    for (const entry of dirEntries) {
+        const { name } = entry;
         if (budget.truncated || budget.examined >= MAX_ENTRIES) {
             budget.truncated = true;
             return;
         }
         budget.examined++;
 
-        let childPath: string | undefined;
-        let isDirectory: boolean;
         const requestedChild = path.join(realDirectory, name);
-        try {
-            childPath = await resolveWithinWorkspace(requestedChild, realWorkspaceRoot);
-            if (!childPath) continue;
-            const stat = await fs.stat(childPath);
-            if (!stat.isDirectory() && !stat.isFile()) continue;
-            isDirectory = stat.isDirectory();
-            if (!isDirectory && (isBlockedFile(name) || isBlockedFile(childPath))) continue;
-        } catch {
-            // Broken links and unreadable entries must not break safe listings.
+        let childPath = requestedChild;
+        let isDirectory = entry.isDirectory();
+        if (entry.isSymbolicLink()) {
+            try {
+                const resolved = await resolveWithinWorkspace(requestedChild, realWorkspaceRoot);
+                if (!resolved) continue;
+                childPath = resolved;
+                const stat = await fs.stat(childPath);
+                if (!stat.isDirectory() && !stat.isFile()) continue;
+                isDirectory = stat.isDirectory();
+            } catch {
+                // Broken links and unreadable entries must not break safe listings.
+                continue;
+            }
+        } else if (!isDirectory && !entry.isFile()) {
             continue;
         }
+        // Ordinary Dirents are already children of the canonical directory.
+        // Directory recursion still revalidates its root before listing it.
+        if (!isDirectory && (isBlockedFile(name) || isBlockedFile(childPath))) continue;
         if (isDirectory) {
             if (
                 excluded.has(name) ||
