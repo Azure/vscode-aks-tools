@@ -539,7 +539,7 @@ export function parseGitHubRepoUrl(value: unknown): GitHubRepoUrl | undefined {
     const segments = repoPath.replace(/\/$/, "").split("/");
     if (segments.length !== 2) return undefined;
     const [owner, repo] = segments;
-    const repoSlug = repo.replace(/\.git$/, "");
+    const repoSlug = repo.replace(/\.git$/i, "");
     // Enterprise Managed User names include an underscore and enterprise shortcode.
     if (!/^[a-z0-9](?:[a-z0-9_-]{0,37}[a-z0-9])?$/i.test(owner)) return undefined;
     if (!/^[a-z0-9._-]+$/i.test(repoSlug) || repoSlug === "." || repoSlug === "..") return undefined;

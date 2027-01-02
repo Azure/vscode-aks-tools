@@ -31,7 +31,11 @@ describe("Argo CD GitHub repository URLs", () => {
         for (const [url, transport] of [
             ["https://github.com/my-org/my.repo", "https"],
             [" HTTPS://GITHUB.COM/my-org/my.repo.git ", "https"],
+            ["https://github.com/my-org/my.repo.GIT", "https"],
+            ["https://github.com/my-org/my.repo.Git", "https"],
             ["git@github.com:my-org/my.repo.git", "ssh"],
+            ["git@github.com:my-org/my.repo.GIT", "ssh"],
+            ["ssh://git@github.com/my-org/my.repo.Git", "ssh"],
             ["ssh://git@github.com:22/my-org/my.repo.git", "ssh"],
             ["ssh://github.com/my-org/my.repo", "ssh"],
             ["ssh://git@GITHUB.COM/my-org/my.repo.git", "ssh"],
@@ -65,6 +69,9 @@ describe("Argo CD GitHub repository URLs", () => {
             "https://github.com/org/repo%2fextra",
             "https://github.com/org/repo/extra",
             "https://github.com/org/.git",
+            "https://github.com/org/.GIT",
+            "https://github.com/org/..Git",
+            "https://github.com/org/...GIT",
             "https://github.com/org/..",
             "https://github.com/org/repo//",
             "https://github.com/invalid.owner/repo",
@@ -187,25 +194,28 @@ describe("Argo CD GitHub credential destination", () => {
         sinon.assert.notCalled(s.invoke);
     });
 
-    it("creates credentials only for the canonical HTTPS destination shown to the user", async () => {
-        const s = setup("https://github.com/victim-org/private-config");
-        s.pick.onFirstCall().resolves({ id: "connect_repo", label: "Connect repository" } as vscode.QuickPickItem);
-        await argoCDPostApplyActions();
-        assert.ok(s.fetch.args.every(([url]) => url === "https://api.github.com/repos/victim-org/private-config"));
-        const destination = "https://github.com/victim-org/private-config.git";
-        assert.ok(s.info.firstCall.args[0].includes(destination));
-        assert.ok(s.input.firstCall.args[0]?.prompt?.includes(destination));
-        const create = s.invoke.args.find((call) => call[2][0] === "create");
-        assert.ok(create);
-        const options = create[4];
-        assert.strictEqual(options?.sensitiveStdin, true);
-        assert.deepStrictEqual(JSON.parse(options?.stdin ?? "").stringData, {
-            type: "git",
-            url: destination,
-            username: "user",
-            password: "sentinel-pat",
+    for (const suffix of ["", ".GIT", ".Git"]) {
+        it(`creates canonical HTTPS credentials for a source with suffix '${suffix}'`, async () => {
+            const s = setup(`https://github.com/victim-org/private-config${suffix}`);
+            s.pick.onFirstCall().resolves({ id: "connect_repo", label: "Connect repository" } as vscode.QuickPickItem);
+            await argoCDPostApplyActions();
+            sinon.assert.calledTwice(s.fetch);
+            assert.ok(s.fetch.args.every(([url]) => url === "https://api.github.com/repos/victim-org/private-config"));
+            const destination = "https://github.com/victim-org/private-config.git";
+            assert.ok(s.info.firstCall.args[0].includes(destination));
+            assert.ok(s.input.firstCall.args[0]?.prompt?.includes(destination));
+            const create = s.invoke.args.find((call) => call[2][0] === "create");
+            assert.ok(create);
+            const options = create[4];
+            assert.strictEqual(options?.sensitiveStdin, true);
+            assert.deepStrictEqual(JSON.parse(options?.stdin ?? "").stringData, {
+                type: "git",
+                url: destination,
+                username: "user",
+                password: "sentinel-pat",
+            });
         });
-    });
+    }
 
     it("does not collect or register a PAT after cancelling confirmation", async () => {
         const s = setup("https://github.com/org/repo");
