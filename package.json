@@ -19,7 +19,8 @@
                 "azure.kubectlgadget.releaseTag",
                 "aks.drafttool.releaseTag",
                 "aks.retinatool.releaseTag",
-                "aks.aksmcpserver.releaseTag"
+                "aks.aksmcpserver.releaseTag",
+                "aks.containerAssist.k8sManifestFolder"
             ]
         },
         "virtualWorkspaces": true

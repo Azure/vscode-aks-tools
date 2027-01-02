@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs/promises";
+import { randomUUID } from "crypto";
 import { ExistingFilesCheckResult } from "./types";
 import { logger } from "./logger";
 
@@ -8,7 +9,117 @@ export const DEFAULT_K8S_MANIFESTS_FOLDER = "k8s";
 
 export function getK8sManifestFolder(): string {
     const config = vscode.workspace.getConfiguration("aks.containerAssist");
+    if (!vscode.workspace.isTrusted) {
+        const setting = config.inspect<string>("k8sManifestFolder");
+        return setting?.globalValue ?? setting?.defaultValue ?? DEFAULT_K8S_MANIFESTS_FOLDER;
+    }
     return config.get<string>("k8sManifestFolder", DEFAULT_K8S_MANIFESTS_FOLDER);
+}
+
+function isOutsideRoot(root: string, target: string): boolean {
+    const relative = path.relative(root, target);
+    return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+}
+
+// Avoid Windows aliases (trailing dots/spaces, devices, ADS) on every platform,
+// so a checked-in setting has the same meaning for all developers.
+function isUnsafePathSegment(segment: string): boolean {
+    return (
+        [...segment].some((character) => character.charCodeAt(0) < 32) ||
+        /[:<>"|?*]/.test(segment) ||
+        /[. ]$/.test(segment) ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment)
+    );
+}
+
+/** Reject links below the chosen root, including dangling links and junctions. */
+async function validateManifestPath(root: string, target: string): Promise<void> {
+    if (isOutsideRoot(root, target)) throw new Error("Invalid k8sManifestFolder: path escapes the module.");
+    const canonicalRoot = await fs.realpath(root);
+    const relative = path.relative(root, target);
+    let current = root;
+    for (const segment of relative.split(path.sep).filter(Boolean)) {
+        current = path.join(current, segment);
+        let stat;
+        try {
+            stat = await fs.lstat(current);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+            throw error;
+        }
+        if (stat.isSymbolicLink() || isOutsideRoot(canonicalRoot, await fs.realpath(current))) {
+            throw new Error("Invalid k8sManifestFolder: symbolic links and junctions are not supported.");
+        }
+        if (current !== target && !stat.isDirectory()) {
+            throw new Error("Invalid k8sManifestFolder: an ancestor is not a directory.");
+        }
+    }
+}
+
+/** Resolve a module-relative folder before any creation, scan, or write. */
+export async function resolveK8sManifestFolder(
+    modulePath: string,
+    folderName: string = getK8sManifestFolder(),
+    repositoryPath: string = modulePath,
+): Promise<string> {
+    if (
+        typeof folderName !== "string" ||
+        !folderName.trim() ||
+        /[\0:]/.test(folderName) ||
+        path.posix.isAbsolute(folderName) ||
+        path.win32.isAbsolute(folderName)
+    ) {
+        throw new Error("Invalid k8sManifestFolder: expected a relative folder within the module.");
+    }
+    // Interpret either platform's separators consistently, even on a Unix host.
+    const segments = folderName.replace(/\\/g, "/").split("/");
+    if (segments.includes("..")) throw new Error("Invalid k8sManifestFolder: parent traversal is not allowed.");
+    if (segments.some((segment) => segment !== "." && isUnsafePathSegment(segment))) {
+        throw new Error("Invalid k8sManifestFolder: unsupported path segment.");
+    }
+    const moduleRoot = path.resolve(modulePath);
+    await validateManifestPath(path.resolve(repositoryPath), moduleRoot);
+    if (!(await fs.stat(moduleRoot)).isDirectory()) {
+        throw new Error("Invalid k8sManifestFolder: module is not a directory.");
+    }
+    const folder = path.resolve(moduleRoot, ...segments);
+    if (folder === moduleRoot) throw new Error("Invalid k8sManifestFolder: expected a subfolder of the module.");
+    await validateManifestPath(moduleRoot, folder);
+    return folder;
+}
+
+/** Write via a fresh file so an existing file/hard link is replaced, not truncated. */
+export async function writeK8sManifest(
+    modulePath: string,
+    folderName: string,
+    filename: string,
+    content: string,
+    repositoryPath: string = modulePath,
+): Promise<string> {
+    const basename = path.posix.basename(filename.replace(/\\/g, "/"));
+    if (!basename || isUnsafePathSegment(basename)) {
+        throw new Error("Invalid Kubernetes manifest filename.");
+    }
+    const folder = await resolveK8sManifestFolder(modulePath, folderName, repositoryPath);
+    const destination = path.join(folder, basename);
+    await validateManifestPath(path.resolve(modulePath), destination);
+    await ensureDirectory(folder);
+    await resolveK8sManifestFolder(modulePath, folderName, repositoryPath);
+    const temporary = path.join(folder, `.aks-manifest-${randomUUID()}.tmp`);
+    let created = false;
+    try {
+        await fs.writeFile(temporary, content, { encoding: "utf8", flag: "wx" });
+        created = true;
+        await validateManifestPath(path.resolve(modulePath), destination);
+        await fs.rename(temporary, destination);
+    } finally {
+        if (created) {
+            await fs.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT") throw error;
+            });
+        }
+    }
+    return destination;
 }
 
 export async function writeFile(filePath: string, content: string): Promise<void> {
@@ -207,13 +318,19 @@ export async function scanForK8sManifests(rootPath: string): Promise<string[]> {
 export async function scanManifestsForModulePaths(
     modulePaths: string[],
     k8sFolder: string = getK8sManifestFolder(),
+    repositoryPath?: string,
 ): Promise<Map<string, string[]>> {
     const uniqueModules = Array.from(new Set(modulePaths));
     const results = await Promise.all(
         uniqueModules.map(async (modulePath) => {
-            const scanRoot = path.join(modulePath, k8sFolder);
-            const hits = await scanForK8sManifests(scanRoot);
-            return [modulePath, hits] as const;
+            try {
+                const scanRoot = await resolveK8sManifestFolder(modulePath, k8sFolder, repositoryPath);
+                const hits = await scanForK8sManifests(scanRoot);
+                return [modulePath, hits] as const;
+            } catch (error) {
+                logger.warn(`Skipping unsafe or inaccessible manifest folder: ${String(error)}`);
+                return [modulePath, [] as string[]] as const;
+            }
         }),
     );
     return new Map(results);

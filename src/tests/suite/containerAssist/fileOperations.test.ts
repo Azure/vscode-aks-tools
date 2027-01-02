@@ -2,6 +2,9 @@ import * as assert from "assert";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
+import * as vscode from "vscode";
+import * as sinon from "sinon";
+import metadata from "../../../../package.json";
 import {
     scanForDockerfiles,
     scanForK8sManifests,
@@ -9,7 +12,186 @@ import {
     loadGitignoreDirs,
     getEffectiveExcludedDirs,
     isExcludedModulePath,
+    getK8sManifestFolder,
+    resolveK8sManifestFolder,
+    writeK8sManifest,
 } from "../../../commands/aksContainerAssist/fileOperations";
+
+describe("Container Assist manifest containment", () => {
+    let temp: string;
+    let moduleRoot: string;
+    let outside: string;
+    const yaml = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: sentinel\n";
+    beforeEach(() => {
+        temp = fs.mkdtempSync(path.join(os.tmpdir(), "manifest-boundary-"));
+        moduleRoot = path.join(temp, "module");
+        outside = path.join(temp, "outside");
+        fs.mkdirSync(moduleRoot);
+        fs.mkdirSync(outside);
+    });
+    afterEach(() => {
+        sinon.restore();
+        fs.rmSync(temp, { recursive: true, force: true });
+    });
+
+    it("restricts the workspace setting and ignores it in Restricted Mode", () => {
+        assert.ok(
+            metadata.capabilities.untrustedWorkspaces.restrictedConfigurations.includes(
+                "aks.containerAssist.k8sManifestFolder",
+            ),
+        );
+        sinon.stub(vscode.workspace, "isTrusted").value(false);
+        const get = sinon.stub().returns("../../outside");
+        const inspect = sinon.stub().returns({ workspaceValue: "../../outside", defaultValue: "k8s" });
+        sinon
+            .stub(vscode.workspace, "getConfiguration")
+            .returns({ get, inspect } as unknown as vscode.WorkspaceConfiguration);
+        assert.strictEqual(getK8sManifestFolder(), "k8s");
+        inspect.returns({ globalValue: "deploy/k8s", workspaceValue: "../../outside", defaultValue: "k8s" });
+        assert.strictEqual(getK8sManifestFolder(), "deploy/k8s");
+        sinon.assert.notCalled(get);
+    });
+
+    it("uses validated custom folders in trusted workspaces", async () => {
+        sinon.stub(vscode.workspace, "isTrusted").value(true);
+        sinon
+            .stub(vscode.workspace, "getConfiguration")
+            .returns({ get: () => "deploy/k8s" } as unknown as vscode.WorkspaceConfiguration);
+        assert.strictEqual(await resolveK8sManifestFolder(moduleRoot), path.join(moduleRoot, "deploy", "k8s"));
+    });
+
+    it("rejects traversal, absolute and Windows-specific paths before filesystem changes", async () => {
+        for (const folder of [
+            "",
+            " ",
+            ".",
+            "..",
+            "../outside",
+            "../../created-outside",
+            "a/../../outside",
+            "a/../k8s",
+            "..\\outside",
+            "/tmp/outside",
+            "C:\\outside",
+            "C:outside",
+            "\\\\server\\share",
+            "\\outside",
+            "k8s\0x",
+            "k8s:stream",
+            ".. /outside",
+            "deploy./k8s",
+            "NUL/k8s",
+        ]) {
+            await assert.rejects(resolveK8sManifestFolder(moduleRoot, folder), /Invalid k8sManifestFolder/, folder);
+            await assert.rejects(
+                writeK8sManifest(moduleRoot, folder, "deployment.yaml", yaml),
+                /Invalid k8sManifestFolder/,
+                folder,
+            );
+            assert.deepStrictEqual((await scanManifestsForModulePaths([moduleRoot], folder)).get(moduleRoot), []);
+        }
+        assert.deepStrictEqual(fs.readdirSync(moduleRoot), []);
+        assert.deepStrictEqual(fs.readdirSync(outside), []);
+    });
+
+    it("creates and scans safe nested folders and replaces existing manifests", async () => {
+        const destination = await writeK8sManifest(moduleRoot, "deploy/k8s", "k8s/deployment.yaml", yaml);
+        assert.strictEqual(destination, path.join(moduleRoot, "deploy", "k8s", "deployment.yaml"));
+        assert.strictEqual(fs.readFileSync(destination, "utf8"), yaml);
+        assert.deepStrictEqual((await scanManifestsForModulePaths([moduleRoot], "deploy/k8s")).get(moduleRoot), [
+            destination,
+        ]);
+        await writeK8sManifest(moduleRoot, "deploy/k8s", "deployment.yaml", `${yaml}# updated\n`);
+        assert.strictEqual(fs.readFileSync(destination, "utf8"), `${yaml}# updated\n`);
+        assert.deepStrictEqual(fs.readdirSync(path.dirname(destination)), ["deployment.yaml"]);
+    });
+
+    for (const nested of [false, true]) {
+        for (const dangling of [false, true]) {
+            it(`rejects ${dangling ? "dangling" : "existing"} directory links, including ${nested ? "missing descendants" : "scan roots"}`, async () => {
+                const target = dangling ? path.join(outside, "missing") : outside;
+                fs.symlinkSync(
+                    target,
+                    path.join(moduleRoot, "linked"),
+                    process.platform === "win32" ? "junction" : "dir",
+                );
+                fs.writeFileSync(path.join(outside, "deployment.yaml"), yaml);
+                const folder = nested ? "linked/not-created/k8s" : "linked";
+                await assert.rejects(resolveK8sManifestFolder(moduleRoot, folder), /Invalid k8sManifestFolder/);
+                await assert.rejects(
+                    writeK8sManifest(moduleRoot, folder, "deployment.yaml", "overwritten"),
+                    /Invalid k8sManifestFolder/,
+                );
+                assert.deepStrictEqual((await scanManifestsForModulePaths([moduleRoot], folder)).get(moduleRoot), []);
+                assert.deepStrictEqual(fs.readdirSync(outside), ["deployment.yaml"]);
+                assert.strictEqual(fs.readFileSync(path.join(outside, "deployment.yaml"), "utf8"), yaml);
+            });
+        }
+    }
+
+    it("rejects modules outside the repository or reached through a junction", async () => {
+        fs.symlinkSync(
+            outside,
+            path.join(moduleRoot, "linked-module"),
+            process.platform === "win32" ? "junction" : "dir",
+        );
+        for (const module of [outside, path.join(moduleRoot, "linked-module")]) {
+            await assert.rejects(resolveK8sManifestFolder(module, "k8s", moduleRoot), /Invalid k8sManifestFolder/);
+            assert.deepStrictEqual((await scanManifestsForModulePaths([module], "k8s", moduleRoot)).get(module), []);
+        }
+    });
+
+    it("rejects file symlinks and does not scan linked files or descendant directories", async function () {
+        // File symlinks require special privileges on Windows; junction cases above run everywhere.
+        if (process.platform === "win32") this.skip();
+        fs.mkdirSync(path.join(moduleRoot, "k8s"));
+        const sentinel = path.join(outside, "deployment.yaml");
+        fs.writeFileSync(sentinel, yaml);
+        fs.symlinkSync(sentinel, path.join(moduleRoot, "k8s", "deployment.yaml"));
+        fs.symlinkSync(outside, path.join(moduleRoot, "k8s", "nested"));
+        fs.symlinkSync(path.join(outside, "missing.yaml"), path.join(moduleRoot, "k8s", "dangling.yaml"));
+        for (const filename of ["deployment.yaml", "dangling.yaml"]) {
+            await assert.rejects(
+                writeK8sManifest(moduleRoot, "k8s", filename, "overwritten"),
+                /Invalid k8sManifestFolder/,
+            );
+        }
+        assert.strictEqual(fs.readFileSync(sentinel, "utf8"), yaml);
+        assert.deepStrictEqual((await scanManifestsForModulePaths([moduleRoot], "k8s")).get(moduleRoot), []);
+        assert.ok(!fs.existsSync(path.join(outside, "missing.yaml")));
+    });
+
+    it("replaces hard links without overwriting their external target", async () => {
+        fs.mkdirSync(path.join(moduleRoot, "k8s"));
+        const sentinel = path.join(outside, "deployment.yaml");
+        fs.writeFileSync(sentinel, yaml);
+        fs.linkSync(sentinel, path.join(moduleRoot, "k8s", "deployment.yaml"));
+        const destination = await writeK8sManifest(moduleRoot, "k8s", "deployment.yaml", "replacement");
+        assert.strictEqual(fs.readFileSync(sentinel, "utf8"), yaml);
+        assert.strictEqual(fs.readFileSync(destination, "utf8"), "replacement");
+    });
+
+    it("rejects dot, empty, NUL and alternate-stream output names", async () => {
+        for (const filename of [
+            "",
+            ".",
+            "..",
+            "dir/..",
+            "dir\\..",
+            "x\0.yaml",
+            "x:stream",
+            ".. ",
+            "NUL.yaml",
+            "deploy.yaml.",
+        ]) {
+            await assert.rejects(
+                writeK8sManifest(moduleRoot, "k8s", filename, yaml),
+                /Invalid Kubernetes manifest filename/,
+            );
+        }
+        assert.deepStrictEqual(fs.readdirSync(moduleRoot), []);
+    });
+});
 
 describe("fileOperations", () => {
     let tempDir: string;
