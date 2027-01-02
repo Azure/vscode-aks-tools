@@ -528,16 +528,20 @@ export function parseGitHubRepoUrl(value: unknown): GitHubRepoUrl | undefined {
         } catch {
             return undefined;
         }
-        if (url.hostname !== "github.com" || url.password || url.search || url.hash) return undefined;
+        if (url.hostname.toLowerCase() !== "github.com" || url.password || url.search || url.hash) return undefined;
         transport = url.protocol === "https:" ? "https" : "ssh";
         repoPath = raw[2];
     }
 
+    // Argo CD's repository matching strips .git, but not a trailing slash.
+    // Do not register canonical HTTPS credentials that cannot match the source.
+    if (transport === "https" && repoPath.endsWith("/")) return undefined;
     const segments = repoPath.replace(/\/$/, "").split("/");
     if (segments.length !== 2) return undefined;
     const [owner, repo] = segments;
     const repoSlug = repo.replace(/\.git$/, "");
-    if (!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(owner)) return undefined;
+    // Enterprise Managed User names include an underscore and enterprise shortcode.
+    if (!/^[a-z0-9](?:[a-z0-9_-]{0,37}[a-z0-9])?$/i.test(owner)) return undefined;
     if (!/^[a-z0-9._-]+$/i.test(repoSlug) || repoSlug === "." || repoSlug === "..") return undefined;
 
     return { owner, repoSlug, transport, canonicalHttpsUrl: `https://github.com/${owner}/${repoSlug}.git` };

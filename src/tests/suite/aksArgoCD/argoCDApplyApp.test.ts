@@ -16,22 +16,26 @@ import {
 import * as kubectlModule from "../../../commands/utils/kubectl";
 import * as clusters from "../../../commands/utils/clusters";
 
-const hostileRepoUrls = [
+const unsupportedRepoUrls = [
     "https://untrusted.example/github.com/victim-org/private-config.git",
     "https://evil-github.com/victim-org/private-config.git",
     "https://github.com@untrusted.example/github.com/victim-org/private-config.git",
     "http://github.com/victim-org/private-config.git",
     "https://github.com.evil.example/victim-org/private-config.git",
+    "https://github.com/victim-org/private-config.git/",
+    "https://github.com/victim-org/private-config/",
 ];
 
 describe("Argo CD GitHub repository URLs", () => {
     it("recognizes supported HTTPS and SSH identities", () => {
         for (const [url, transport] of [
             ["https://github.com/my-org/my.repo", "https"],
-            [" HTTPS://GITHUB.COM/my-org/my.repo.git/ ", "https"],
+            [" HTTPS://GITHUB.COM/my-org/my.repo.git ", "https"],
             ["git@github.com:my-org/my.repo.git", "ssh"],
             ["ssh://git@github.com:22/my-org/my.repo.git", "ssh"],
             ["ssh://github.com/my-org/my.repo", "ssh"],
+            ["ssh://git@GITHUB.COM/my-org/my.repo.git", "ssh"],
+            ["ssh://git@GitHub.Com:22/my-org/my.repo.git", "ssh"],
         ]) {
             assert.deepStrictEqual(
                 parseGitHubRepoUrl(url),
@@ -48,7 +52,7 @@ describe("Argo CD GitHub repository URLs", () => {
 
     it("rejects spoofed hosts, unsafe schemes, and URL normalization ambiguities", () => {
         for (const url of [
-            ...hostileRepoUrls,
+            ...unsupportedRepoUrls,
             "https://git@github.com/org/repo",
             "https://github.com:443/org/repo",
             "https://github.com/org/repo?x=1",
@@ -63,7 +67,10 @@ describe("Argo CD GitHub repository URLs", () => {
             "https://github.com/org/.git",
             "https://github.com/org/..",
             "https://github.com/org/repo//",
-            "https://github.com/invalid_owner/repo",
+            "https://github.com/invalid.owner/repo",
+            "https://github.com/_org/repo",
+            "https://github.com/org_/repo",
+            `https://github.com/${"a".repeat(35)}_octo/repo`,
             "https://github.com/-org/repo",
             "https://git\nhub.com/org/repo",
             "https://github.com\\org/repo",
@@ -77,6 +84,22 @@ describe("Argo CD GitHub repository URLs", () => {
             {},
         ]) {
             assert.strictEqual(parseGitHubRepoUrl(url), undefined, String(url));
+        }
+    });
+
+    it("accepts managed-user owners within the 39-character limit", () => {
+        for (const owner of ["mona-cat_octo", `${"a".repeat(34)}_octo`]) {
+            for (const [url, transport] of [
+                [`https://github.com/${owner}/private-config.git`, "https"],
+                [`ssh://git@github.com/${owner}/private-config.git`, "ssh"],
+            ]) {
+                assert.deepStrictEqual(parseGitHubRepoUrl(url), {
+                    owner,
+                    repoSlug: "private-config",
+                    transport,
+                    canonicalHttpsUrl: `https://github.com/${owner}/private-config.git`,
+                });
+            }
         }
     });
 });
@@ -131,7 +154,7 @@ describe("Argo CD GitHub credential destination", () => {
     }
 
     for (const standalone of [false, true]) {
-        for (const url of hostileRepoUrls) {
+        for (const url of unsupportedRepoUrls) {
             it(`rejects credential setup for ${url} (${standalone ? "standalone" : "apply"})`, async () => {
                 const s = setup(url);
                 if (standalone) await argoCDPostApplyActions();
@@ -147,7 +170,7 @@ describe("Argo CD GitHub credential destination", () => {
     }
 
     it("revalidates the destination even if a programmatic caller supplies private visibility", async () => {
-        const s = setup(hostileRepoUrls[0]);
+        const s = setup(unsupportedRepoUrls[0]);
         s.pick.onFirstCall().resolves({ id: "connect_repo", label: "Connect repository" } as vscode.QuickPickItem);
         await argoCDPostApplyActions(
             undefined,
@@ -155,7 +178,7 @@ describe("Argo CD GitHub credential destination", () => {
             "/tmp/config",
             "cluster",
             "app",
-            hostileRepoUrls[0],
+            unsupportedRepoUrls[0],
             "admin-password",
             "private",
         );
@@ -194,8 +217,20 @@ describe("Argo CD GitHub credential destination", () => {
         assert.ok(!s.invoke.args.some((call) => call[2][0] === "create"));
     });
 
+    it("probes and registers HTTPS credentials for a managed-user repository", async () => {
+        const destination = "https://github.com/mona-cat_octo/private-config.git";
+        const s = setup(destination);
+        s.pick.onFirstCall().resolves({ id: "connect_repo", label: "Connect repository" } as vscode.QuickPickItem);
+        await argoCDPostApplyActions();
+        sinon.assert.calledTwice(s.fetch);
+        assert.ok(s.fetch.args.every(([url]) => url === "https://api.github.com/repos/mona-cat_octo/private-config"));
+        const create = s.invoke.args.find((call) => call[2][0] === "create");
+        assert.ok(create);
+        assert.strictEqual(JSON.parse(create[4]?.stdin ?? "").stringData.url, destination);
+    });
+
     it("does not offer an HTTPS PAT for an SSH Application source", async () => {
-        const s = setup("git@github.com:org/repo.git");
+        const s = setup("ssh://git@GITHUB.COM/org/repo.git");
         await argoCDPostApplyActions();
         sinon.assert.calledOnce(s.fetch);
         const items = s.pick.firstCall.args[0] as Array<vscode.QuickPickItem & { id: string }>;
