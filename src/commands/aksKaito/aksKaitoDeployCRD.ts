@@ -5,10 +5,8 @@ import { getSubscriptions, handleNoSubscriptionsFound, SelectionType } from "../
 import { getClusterList } from "../utils/clusterfilter";
 // import { ContainerServiceClient } from "@azure/arm-containerservice";
 // import { getCredential } from "../../auth/azureAuth";
-import { join } from "path";
-import { tmpdir } from "os";
 import * as k8s from "vscode-kubernetes-tools-api";
-import { unlinkSync, writeFileSync } from "fs";
+import { withPrivateTempFile } from "../utils/tempfile";
 import { deployModel } from "../../panels/utilities/KaitoHelpers";
 import * as vscode from "vscode";
 import { getKubeconfigYaml } from "../utils/clusters";
@@ -99,29 +97,20 @@ export async function aksKaitoDeployCRD() {
         return;
     }
 
-    const kubePath = join(tmpdir(), `aks-${cluster.label}-${Date.now()}.config`);
-    writeFileSync(kubePath, getKubeconfig.result, "utf8");
-
-    // deploying with kubeconfig temp file, wrapped in try-finally to ensure cleanup
-    try {
-        const result = await deployModel(doc.getText(), kubectl, kubePath);
-        if (result.succeeded) {
-            const pick = await window.showInformationMessage(
-                `CRD Deployed to ${cluster.label}.`,
-                "View KAITO Deployments",
-            );
-            if (pick === "View KAITO Deployments") {
-                vscode.commands.executeCommand("aks.aksKaitoManage", {
-                    name: cluster.label,
-                    subscriptionId: pickedSub.description!,
-                    resourceGroupName: cluster.description!,
-                    yaml: getKubeconfig.result,
-                });
-            }
-        } else {
-            window.showErrorMessage(`CRD Deployment failed: ${result.error}`);
+    const result = await withPrivateTempFile(getKubeconfig.result, (kubePath) =>
+        deployModel(doc.getText(), kubectl, kubePath),
+    );
+    if (result.succeeded) {
+        const pick = await window.showInformationMessage(`CRD Deployed to ${cluster.label}.`, "View KAITO Deployments");
+        if (pick === "View KAITO Deployments") {
+            vscode.commands.executeCommand("aks.aksKaitoManage", {
+                name: cluster.label,
+                subscriptionId: pickedSub.description!,
+                resourceGroupName: cluster.description!,
+                yaml: getKubeconfig.result,
+            });
         }
-    } finally {
-        unlinkSync(kubePath); // Clean up the kubeconfig file
+    } else {
+        window.showErrorMessage(`CRD Deployment failed: ${result.error}`);
     }
 }

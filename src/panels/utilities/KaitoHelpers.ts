@@ -6,9 +6,6 @@ import { NonZeroExitCodeBehaviour } from "../../commands/utils/shell";
 import { longRunning } from "../../commands/utils/host";
 import { ReadyAzureSessionProvider } from "../../auth/types";
 import { filterPodImage, getKubernetesClusterInfo, getAksClusterTreeNode } from "../../commands/utils/clusters";
-import { join } from "path";
-import { writeFileSync, unlinkSync } from "fs";
-import { tmpdir } from "os";
 import { isIP } from "net";
 import { KubectlV1 } from "vscode-kubernetes-tools-api";
 import { Succeeded } from "../../commands/utils/errorable";
@@ -204,16 +201,10 @@ export async function deployModel(
     kubectl: k8s.APIAvailable<k8s.KubectlV1>,
     kubeConfigFilePath: string,
 ): Promise<Errorable<KubectlV1.ShellResult>> {
-    const tempFilePath = join(tmpdir(), `kaito-deployment-${Date.now()}.yaml`);
-    writeFileSync(tempFilePath, yaml, "utf8");
-    const kubectlresult = await invokeKubectlCommandArgs(
-        kubectl,
-        kubeConfigFilePath,
-        ["apply", "-f", tempFilePath],
-        undefined,
-        { localFileArgs: [2] },
-    );
-    unlinkSync(tempFilePath);
+    const kubectlresult = await invokeKubectlCommandArgs(kubectl, kubeConfigFilePath, ["apply", "-f", "-"], undefined, {
+        stdin: yaml,
+        sensitiveStdin: true,
+    });
     if (failed(kubectlresult)) {
         return { succeeded: false, error: kubectlresult.error };
     } else {
