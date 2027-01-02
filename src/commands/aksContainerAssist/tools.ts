@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import * as path from "path";
+import * as fs from "fs/promises";
 import { logger } from "./logger";
 import { EXCLUDED_DIRS, getEffectiveExcludedDirs } from "./fileOperations";
 
@@ -67,28 +68,37 @@ export function isBlockedFile(relativePath: string): boolean {
     return BLOCKED_FILE_PATTERNS.some((p) => p.test(filename));
 }
 
-function isPathTraversal(relativePath: string, workspaceRoot?: string): boolean {
-    const normalized = path.normalize(relativePath);
+function isOutsideRoot(root: string, target: string): boolean {
+    const relative = path.relative(root, target);
+    return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+}
 
-    // Check for obvious traversal and absolute paths
-    if (normalized.startsWith("..") || path.isAbsolute(normalized)) {
-        return true;
+function isPathTraversal(relativePath: string, workspaceRoot: string): boolean {
+    return (
+        relativePath.includes("\0") ||
+        relativePath.includes(":") ||
+        path.posix.isAbsolute(relativePath) ||
+        path.win32.isAbsolute(relativePath) ||
+        isOutsideRoot(path.resolve(workspaceRoot), path.resolve(workspaceRoot, relativePath))
+    );
+}
+
+/** The caller pins the canonical root once for the entire tool invocation. */
+async function resolveWithinWorkspace(targetPath: string, realWorkspaceRoot: string): Promise<string | undefined> {
+    const realPath = await fs.realpath(targetPath);
+    return isOutsideRoot(realWorkspaceRoot, realPath) ? undefined : realPath;
+}
+
+async function toolExcludedDirs(realWorkspaceRoot: string): Promise<Set<string>> {
+    try {
+        // The shared scanner reads this metadata. Do not let a link or special
+        // file turn directory discovery into a read outside the tool boundary.
+        const metadata = await fs.lstat(path.join(realWorkspaceRoot, ".gitignore"));
+        if (!metadata.isFile()) return EXCLUDED_DIRS;
+        return await getEffectiveExcludedDirs(realWorkspaceRoot);
+    } catch {
+        return EXCLUDED_DIRS;
     }
-
-    // Windows-specific: reject drive-relative paths (e.g., "C:file.txt") and UNC paths ("\\server\share")
-    if (/^[a-zA-Z]:/.test(relativePath) || relativePath.startsWith("\\\\")) {
-        return true;
-    }
-
-    // If workspace root is provided, resolve and verify the path stays within the workspace
-    if (workspaceRoot) {
-        const resolved = path.resolve(workspaceRoot, normalized);
-        if (!resolved.startsWith(path.resolve(workspaceRoot) + path.sep) && resolved !== path.resolve(workspaceRoot)) {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 // --- Tool Handlers ---
@@ -117,10 +127,16 @@ export async function handleReadProjectFile(
 
     const maxLines = Math.min(input.maxLines ?? DEFAULT_MAX_LINES, HARD_CAP_MAX_LINES);
     const absolutePath = path.join(workspaceRoot, relativePath);
-    const fileUri = vscode.Uri.file(absolutePath);
 
     try {
-        const fileData = await vscode.workspace.fs.readFile(fileUri);
+        const realRoot = await fs.realpath(workspaceRoot);
+        const realPath = await resolveWithinWorkspace(absolutePath, realRoot);
+        if (!realPath) return `Refused: path traversal is not allowed ("${relativePath}")`;
+        if (isBlockedFile(realPath)) return `Refused: reading sensitive files is not allowed ("${relativePath}")`;
+        if (!(await fs.stat(realPath)).isFile()) {
+            return `Refused: only regular project files can be read ("${relativePath}")`;
+        }
+        const fileData = await vscode.workspace.fs.readFile(vscode.Uri.file(realPath));
         const content = Buffer.from(fileData).toString("utf-8");
         const lines = content.split("\n");
         const truncated = lines.length > maxLines;
@@ -148,12 +164,14 @@ export async function handleListDirectory(
 
     const maxDepth = Math.min(input.maxDepth ?? DEFAULT_MAX_DEPTH, HARD_CAP_MAX_DEPTH);
     const absolutePath = path.join(workspaceRoot, relativePath);
-    const dirUri = vscode.Uri.file(absolutePath);
-    const excluded = await getEffectiveExcludedDirs(workspaceRoot);
 
     try {
+        const realRoot = await fs.realpath(workspaceRoot);
+        const realPath = await resolveWithinWorkspace(absolutePath, realRoot);
+        if (!realPath) return `Refused: path traversal is not allowed ("${relativePath}")`;
+        const excluded = await toolExcludedDirs(realRoot);
         const entries: string[] = [];
-        await walkDirectory(dirUri, "", maxDepth, 0, entries, excluded);
+        await walkDirectory(vscode.Uri.file(realPath), "", maxDepth, 0, entries, realRoot, new Set(), excluded);
 
         if (entries.length === 0) {
             return `Directory: ${relativePath}\n(empty directory)`;
@@ -171,13 +189,18 @@ async function walkDirectory(
     maxDepth: number,
     currentDepth: number,
     entries: string[],
+    realWorkspaceRoot: string,
+    visited: Set<string>,
     excluded: Set<string> = EXCLUDED_DIRS,
 ): Promise<void> {
     if (entries.length >= MAX_ENTRIES) {
         return;
     }
 
-    const dirEntries = await vscode.workspace.fs.readDirectory(dirUri);
+    const realDirectory = await resolveWithinWorkspace(dirUri.fsPath, realWorkspaceRoot);
+    if (!realDirectory || visited.has(realDirectory)) return;
+    visited.add(realDirectory);
+    const dirEntries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(realDirectory));
 
     // Sort: directories first, then files, alphabetically within each group
     dirEntries.sort((a, b) => {
@@ -187,20 +210,46 @@ async function walkDirectory(
         return a[0].localeCompare(b[0]);
     });
 
-    for (const [name, type] of dirEntries) {
+    for (const [name] of dirEntries) {
         if (entries.length >= MAX_ENTRIES) {
             entries.push(`${prefix}... (truncated at ${MAX_ENTRIES} entries)`);
             return;
         }
 
-        if (type === vscode.FileType.Directory) {
-            if (excluded.has(name)) {
+        let childPath: string | undefined;
+        let isDirectory: boolean;
+        try {
+            childPath = await resolveWithinWorkspace(path.join(realDirectory, name), realWorkspaceRoot);
+            if (!childPath || isBlockedFile(name) || isBlockedFile(childPath)) continue;
+            const stat = await fs.stat(childPath);
+            if (!stat.isDirectory() && !stat.isFile()) continue;
+            isDirectory = stat.isDirectory();
+        } catch {
+            // Broken links and unreadable entries must not break safe listings.
+            continue;
+        }
+        if (isDirectory) {
+            if (
+                excluded.has(name) ||
+                path
+                    .relative(realWorkspaceRoot, childPath)
+                    .split(path.sep)
+                    .some((part) => excluded.has(part))
+            ) {
                 continue;
             }
             entries.push(`${prefix}${name}/`);
             if (currentDepth < maxDepth) {
-                const childUri = vscode.Uri.joinPath(dirUri, name);
-                await walkDirectory(childUri, `${prefix}  `, maxDepth, currentDepth + 1, entries, excluded);
+                await walkDirectory(
+                    vscode.Uri.file(childPath),
+                    `${prefix}  `,
+                    maxDepth,
+                    currentDepth + 1,
+                    entries,
+                    realWorkspaceRoot,
+                    visited,
+                    excluded,
+                );
             }
         } else {
             entries.push(`${prefix}${name}`);

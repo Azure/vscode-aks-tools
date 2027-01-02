@@ -3,6 +3,9 @@ import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
+import * as sinon from "sinon";
+import { execFileSync } from "child_process";
+import * as fileOperations from "../../../commands/aksContainerAssist/fileOperations";
 import {
     isBlockedFile,
     handleReadProjectFile,
@@ -12,6 +15,149 @@ import {
     READ_PROJECT_FILE_TOOL,
     LIST_DIRECTORY_TOOL,
 } from "../../../commands/aksContainerAssist/tools";
+
+describe("Container Assist tool canonical boundaries", () => {
+    let temp: string;
+    let root: string;
+    let outside: string;
+    beforeEach(() => {
+        temp = fs.mkdtempSync(path.join(os.tmpdir(), "tool-boundary-"));
+        root = path.join(temp, "workspace");
+        outside = path.join(temp, "workspace-other");
+        fs.mkdirSync(root);
+        fs.mkdirSync(outside);
+        fs.writeFileSync(path.join(outside, "host-config.txt"), "OUTSIDE_SENTINEL");
+        fs.writeFileSync(path.join(root, "index.ts"), "SAFE_PROJECT_CONTENT");
+    });
+    afterEach(() => {
+        sinon.restore();
+        fs.rmSync(temp, { recursive: true, force: true });
+    });
+
+    function linkDirectory(target: string, link: string) {
+        fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+    }
+
+    it("rejects external directory links for reads and listings through the tool dispatcher", async () => {
+        linkDirectory(outside, path.join(root, "docs"));
+        for (const [name, inputPath] of [
+            ["readProjectFile", "docs/host-config.txt"],
+            ["listDirectory", "docs"],
+        ]) {
+            const result = await handleToolCall(
+                { name, callId: "sentinel", input: { path: inputPath } } as vscode.LanguageModelToolCallPart,
+                root,
+            );
+            assert.ok(result.startsWith("Refused: path traversal"), result);
+            assert.ok(!result.includes("OUTSIDE_SENTINEL"));
+        }
+    });
+
+    it("omits external links during recursive listings", async () => {
+        fs.mkdirSync(path.join(root, "docs"));
+        linkDirectory(outside, path.join(root, "docs", "external"));
+        const result = await handleListDirectory({ path: ".", maxDepth: 3 }, root);
+        assert.ok(result.includes("index.ts"));
+        assert.ok(!result.includes("external"));
+        assert.ok(!result.includes("host-config.txt"));
+    });
+
+    it("allows safe directory aliases and bounds cycles", async () => {
+        fs.mkdirSync(path.join(root, "src"));
+        fs.writeFileSync(path.join(root, "src", "app.ts"), "SAFE_ALIAS_CONTENT");
+        linkDirectory(path.join(root, "src"), path.join(root, "alias"));
+        linkDirectory(root, path.join(root, "src", "loop"));
+        assert.ok((await handleReadProjectFile({ path: "alias/app.ts" }, root)).includes("SAFE_ALIAS_CONTENT"));
+        const listing = await handleListDirectory({ path: ".", maxDepth: 3 }, root);
+        assert.ok(listing.includes("app.ts"));
+        assert.strictEqual(listing.split("app.ts").length - 1, 1);
+    });
+
+    it("accepts a symlinked workspace root as the canonical boundary", async () => {
+        const alias = path.join(temp, "root-alias");
+        linkDirectory(root, alias);
+        assert.ok((await handleReadProjectFile({ path: "index.ts" }, alias)).includes("SAFE_PROJECT_CONTENT"));
+        assert.ok((await handleListDirectory({ path: "." }, alias)).includes("index.ts"));
+    });
+
+    it("does not reject legitimate dot-prefixed names", async () => {
+        fs.writeFileSync(path.join(root, "..foo.ts"), "SAFE_DOT_CONTENT");
+        assert.ok((await handleReadProjectFile({ path: "..foo.ts" }, root)).includes("SAFE_DOT_CONTENT"));
+        fs.mkdirSync(path.join(root, "..docs"));
+        assert.ok((await handleListDirectory({ path: "..docs" }, root)).startsWith("Directory:"));
+    });
+
+    it("retains lexical rejection for absolute, parent, drive-relative, and UNC paths", async () => {
+        for (const inputPath of [
+            "../workspace-other/host-config.txt",
+            outside,
+            "C:host-config.txt",
+            "C:\\host-config.txt",
+            "\\\\server\\share",
+            "\\host-config.txt",
+        ]) {
+            assert.ok((await handleReadProjectFile({ path: inputPath }, root)).startsWith("Refused:"));
+            assert.ok((await handleListDirectory({ path: inputPath }, root)).startsWith("Refused:"));
+        }
+    });
+
+    it("does not read a linked gitignore while preparing a directory listing", async () => {
+        linkDirectory(outside, path.join(root, ".gitignore"));
+        const readMetadata = sinon.spy(fileOperations, "getEffectiveExcludedDirs");
+        const result = await handleListDirectory({ path: "." }, root);
+        assert.ok(result.includes("index.ts"));
+        sinon.assert.notCalled(readMetadata);
+    });
+
+    it("rejects direct external file links and chained links", async function () {
+        if (process.platform === "win32") this.skip();
+        fs.symlinkSync(path.join(outside, "host-config.txt"), path.join(root, "readme.txt"));
+        fs.symlinkSync("readme.txt", path.join(root, "notes.txt"));
+        for (const filename of ["readme.txt", "notes.txt"]) {
+            const result = await handleReadProjectFile({ path: filename }, root);
+            assert.ok(result.startsWith("Refused: path traversal"), result);
+            assert.ok(!result.includes("OUTSIDE_SENTINEL"));
+        }
+    });
+
+    it("blocks benign aliases to sensitive in-workspace files", async function () {
+        if (process.platform === "win32") this.skip();
+        for (const [index, secret] of [".env", "id_rsa", "credentials.json", "key.pem"].entries()) {
+            fs.writeFileSync(path.join(root, secret), "SECRET_SENTINEL");
+            const alias = `notes-${index}.txt`;
+            fs.symlinkSync(secret, path.join(root, alias));
+            const result = await handleReadProjectFile({ path: alias }, root);
+            assert.ok(result.startsWith("Refused: reading sensitive files"), result);
+            assert.ok(!result.includes("SECRET_SENTINEL"));
+            assert.ok(!(await handleListDirectory({ path: "." }, root)).includes(alias));
+        }
+    });
+
+    it("allows ordinary in-workspace file aliases but still blocks sensitive alias names", async function () {
+        if (process.platform === "win32") this.skip();
+        fs.symlinkSync("index.ts", path.join(root, "notes.txt"));
+        fs.symlinkSync("index.ts", path.join(root, "credentials.json"));
+        assert.ok((await handleReadProjectFile({ path: "notes.txt" }, root)).includes("SAFE_PROJECT_CONTENT"));
+        assert.ok((await handleReadProjectFile({ path: "credentials.json" }, root)).startsWith("Refused:"));
+    });
+
+    it("handles dangling links without leaking target paths or breaking listings", async function () {
+        if (process.platform === "win32") this.skip();
+        fs.symlinkSync(path.join(outside, "missing.txt"), path.join(root, "dangling.txt"));
+        const result = await handleReadProjectFile({ path: "dangling.txt" }, root);
+        assert.ok(result.startsWith("File not found:"));
+        assert.ok(!result.includes(outside));
+        assert.ok((await handleListDirectory({ path: "." }, root)).includes("index.ts"));
+    });
+
+    it("refuses FIFO reads and skips FIFO gitignore metadata without blocking", async function () {
+        if (process.platform === "win32") this.skip();
+        execFileSync("mkfifo", [path.join(root, "pipe.txt")]);
+        execFileSync("mkfifo", [path.join(root, ".gitignore")]);
+        assert.ok((await handleReadProjectFile({ path: "pipe.txt" }, root)).startsWith("Refused:"));
+        assert.ok((await handleListDirectory({ path: "." }, root)).includes("index.ts"));
+    });
+});
 
 describe("tools", () => {
     let tempDir: string;
