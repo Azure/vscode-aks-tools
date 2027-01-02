@@ -1,8 +1,208 @@
 import * as assert from "assert";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import * as sinon from "sinon";
 import * as k8s from "vscode-kubernetes-tools-api";
-import { parseArgoCDPort, detectArgoCDConfiguredPort } from "../../../commands/aksArgoCD/argoCDApplyApp";
+import * as vscode from "vscode";
+import { IActionContext } from "@microsoft/vscode-azext-utils";
+import {
+    parseArgoCDPort,
+    detectArgoCDConfiguredPort,
+    parseGitHubRepoUrl,
+    argoCDApplyApp,
+    argoCDPostApplyActions,
+} from "../../../commands/aksArgoCD/argoCDApplyApp";
 import * as kubectlModule from "../../../commands/utils/kubectl";
+import * as clusters from "../../../commands/utils/clusters";
+
+const hostileRepoUrls = [
+    "https://untrusted.example/github.com/victim-org/private-config.git",
+    "https://evil-github.com/victim-org/private-config.git",
+    "https://github.com@untrusted.example/github.com/victim-org/private-config.git",
+    "http://github.com/victim-org/private-config.git",
+    "https://github.com.evil.example/victim-org/private-config.git",
+];
+
+describe("Argo CD GitHub repository URLs", () => {
+    it("recognizes supported HTTPS and SSH identities", () => {
+        for (const [url, transport] of [
+            ["https://github.com/my-org/my.repo", "https"],
+            [" HTTPS://GITHUB.COM/my-org/my.repo.git/ ", "https"],
+            ["git@github.com:my-org/my.repo.git", "ssh"],
+            ["ssh://git@github.com:22/my-org/my.repo.git", "ssh"],
+            ["ssh://github.com/my-org/my.repo", "ssh"],
+        ]) {
+            assert.deepStrictEqual(
+                parseGitHubRepoUrl(url),
+                {
+                    owner: "my-org",
+                    repoSlug: "my.repo",
+                    transport,
+                    canonicalHttpsUrl: "https://github.com/my-org/my.repo.git",
+                },
+                url,
+            );
+        }
+    });
+
+    it("rejects spoofed hosts, unsafe schemes, and URL normalization ambiguities", () => {
+        for (const url of [
+            ...hostileRepoUrls,
+            "https://git@github.com/org/repo",
+            "https://github.com:443/org/repo",
+            "https://github.com/org/repo?x=1",
+            "https://github.com/org/repo#fragment",
+            "https://github.com/org/repo?",
+            "https://github.com/org/repo#",
+            "https://github.com/org/../repo",
+            "https://github.com/extra/../org/repo",
+            "https://github.com/org/%2e%2e",
+            "https://github.com/org/repo%2fextra",
+            "https://github.com/org/repo/extra",
+            "https://github.com/org/.git",
+            "https://github.com/org/..",
+            "https://github.com/org/repo//",
+            "https://github.com/invalid_owner/repo",
+            "https://github.com/-org/repo",
+            "https://git\nhub.com/org/repo",
+            "https://github.com\\org/repo",
+            "git@evil-github.com:org/repo",
+            "ssh://git@github.com:2222/org/repo",
+            "ssh://user:password@github.com/org/repo",
+            "git://github.com/org/repo",
+            "github.com/org/repo",
+            "",
+            undefined,
+            {},
+        ]) {
+            assert.strictEqual(parseGitHubRepoUrl(url), undefined, String(url));
+        }
+    });
+});
+
+describe("Argo CD GitHub credential destination", () => {
+    let tempDir: string;
+    beforeEach(() => {
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "argocd-url-test-"));
+    });
+    afterEach(() => {
+        sinon.restore();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    function setup(repoURL: string) {
+        const api = { invokeCommand: sinon.stub().resolves({ code: 0, stdout: "test-context", stderr: "" }) };
+        const kubectl = { available: true, api } as unknown as k8s.APIAvailable<k8s.KubectlV1>;
+        sinon.stub(k8s.extension.kubectl, "v1").value(Promise.resolve(kubectl));
+        sinon.stub(clusters, "getAuthenticatedKubeconfigYaml").resolves({ succeeded: true, result: "test-config" });
+        const uri = vscode.Uri.file(path.join(tempDir, "application.yaml"));
+        sinon.stub(vscode.window, "activeTextEditor").value({ document: { uri } });
+        fs.writeFileSync(
+            uri.fsPath,
+            JSON.stringify({
+                apiVersion: "argoproj.io/v1alpha1",
+                kind: "Application",
+                metadata: { name: "test" },
+                spec: { source: { repoURL } },
+            }),
+        );
+        const session = sinon.stub(vscode.authentication, "getSession").resolves({
+            id: "test",
+            accessToken: "sentinel-oauth",
+            scopes: ["repo"],
+            account: { id: "test", label: "user" },
+        });
+        // Each probe needs its own response body.
+        const fetch = sinon
+            .stub(globalThis, "fetch")
+            .callsFake(async () => new Response(JSON.stringify({ private: true, id: 123 })));
+        const info = sinon
+            .stub(vscode.window, "showInformationMessage")
+            .callsFake(async (_message, ...items) => items.find((item) => typeof item === "string") as never);
+        const input = sinon.stub(vscode.window, "showInputBox").resolves("sentinel-pat");
+        const open = sinon.stub(vscode.env, "openExternal").resolves(true);
+        const pick = sinon.stub(vscode.window, "showQuickPick").resolves(undefined);
+        const invoke = sinon.stub(kubectlModule, "invokeKubectlCommandArgs").resolves({
+            succeeded: true,
+            result: { code: 0, stdout: "namespace/argocd", stderr: "" },
+        });
+        return { kubectl, uri, session, fetch, info, input, open, pick, invoke };
+    }
+
+    for (const standalone of [false, true]) {
+        for (const url of hostileRepoUrls) {
+            it(`rejects credential setup for ${url} (${standalone ? "standalone" : "apply"})`, async () => {
+                const s = setup(url);
+                if (standalone) await argoCDPostApplyActions();
+                else await argoCDApplyApp({} as IActionContext, s.uri);
+                sinon.assert.notCalled(s.session);
+                sinon.assert.notCalled(s.fetch);
+                sinon.assert.notCalled(s.input);
+                const items = s.pick.firstCall.args[0] as Array<vscode.QuickPickItem & { id: string }>;
+                assert.ok(!items.some((item) => item.id === "connect_repo"));
+                assert.ok(!s.invoke.args.some((call) => call[2][0] === "create"));
+            });
+        }
+    }
+
+    it("revalidates the destination even if a programmatic caller supplies private visibility", async () => {
+        const s = setup(hostileRepoUrls[0]);
+        s.pick.onFirstCall().resolves({ id: "connect_repo", label: "Connect repository" } as vscode.QuickPickItem);
+        await argoCDPostApplyActions(
+            undefined,
+            s.kubectl,
+            "/tmp/config",
+            "cluster",
+            "app",
+            hostileRepoUrls[0],
+            "admin-password",
+            "private",
+        );
+        sinon.assert.notCalled(s.session);
+        sinon.assert.notCalled(s.input);
+        sinon.assert.notCalled(s.invoke);
+    });
+
+    it("creates credentials only for the canonical HTTPS destination shown to the user", async () => {
+        const s = setup("https://github.com/victim-org/private-config");
+        s.pick.onFirstCall().resolves({ id: "connect_repo", label: "Connect repository" } as vscode.QuickPickItem);
+        await argoCDPostApplyActions();
+        assert.ok(s.fetch.args.every(([url]) => url === "https://api.github.com/repos/victim-org/private-config"));
+        const destination = "https://github.com/victim-org/private-config.git";
+        assert.ok(s.info.firstCall.args[0].includes(destination));
+        assert.ok(s.input.firstCall.args[0]?.prompt?.includes(destination));
+        const create = s.invoke.args.find((call) => call[2][0] === "create");
+        assert.ok(create);
+        const options = create[4];
+        assert.strictEqual(options?.sensitiveStdin, true);
+        assert.deepStrictEqual(JSON.parse(options?.stdin ?? "").stringData, {
+            type: "git",
+            url: destination,
+            username: "user",
+            password: "sentinel-pat",
+        });
+    });
+
+    it("does not collect or register a PAT after cancelling confirmation", async () => {
+        const s = setup("https://github.com/org/repo");
+        s.pick.onFirstCall().resolves({ id: "connect_repo", label: "Connect repository" } as vscode.QuickPickItem);
+        s.info.resolves(undefined);
+        await argoCDPostApplyActions();
+        sinon.assert.notCalled(s.input);
+        sinon.assert.notCalled(s.open);
+        assert.ok(!s.invoke.args.some((call) => call[2][0] === "create"));
+    });
+
+    it("does not offer an HTTPS PAT for an SSH Application source", async () => {
+        const s = setup("git@github.com:org/repo.git");
+        await argoCDPostApplyActions();
+        sinon.assert.calledOnce(s.fetch);
+        const items = s.pick.firstCall.args[0] as Array<vscode.QuickPickItem & { id: string }>;
+        assert.ok(!items.some((item) => item.id === "connect_repo"));
+        sinon.assert.notCalled(s.input);
+    });
+});
 
 /**
  * Builds a fake kubectl whose `argocd-cm` reads return the supplied values.
