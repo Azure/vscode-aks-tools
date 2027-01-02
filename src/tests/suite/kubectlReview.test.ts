@@ -186,7 +186,10 @@ describe("Kubectl review regressions", () => {
         const pick = sinon.stub(vscode.window, "showQuickPick");
         pick.onFirstCall().resolves({ id: "connect_repo", label: "Connect repository" } as vscode.QuickPickItem);
         pick.onSecondCall().resolves(undefined);
-        sinon.stub(vscode.window, "showInformationMessage").resolves(undefined);
+        sinon
+            .stub(vscode.window, "showInformationMessage")
+            .callsFake(async (_message, ...items) => items.find((item) => typeof item === "string") as never);
+        sinon.stub(vscode.env, "openExternal").resolves(true);
         sinon.stub(vscode.window, "showInputBox").resolves("private-token=tail");
         sinon.stub(vscode.authentication, "getSession").resolves(undefined);
         const invoke = sinon.stub(kubectl, "invokeKubectlCommandArgs").resolves({

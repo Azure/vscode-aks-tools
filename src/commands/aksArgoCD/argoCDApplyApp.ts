@@ -497,10 +497,60 @@ export function classifyAzureRepoHost(repoUrl: string): AzureRepoHost {
     return "other";
 }
 
+export interface GitHubRepoUrl {
+    owner: string;
+    repoSlug: string;
+    transport: "https" | "ssh";
+    canonicalHttpsUrl: string;
+}
+
+/** Parse a GitHub repository identity before using GitHub credentials or APIs. */
+export function parseGitHubRepoUrl(value: unknown): GitHubRepoUrl | undefined {
+    if (typeof value !== "string") return undefined;
+    const input = value.trim();
+    // Reject characters URL() would normalize, and encoded path/authority delimiters.
+    if (/[\s\\%?#]/.test(input)) return undefined;
+
+    let repoPath: string;
+    let transport: GitHubRepoUrl["transport"];
+    const scp = /^git@github\.com:([^:]+)$/i.exec(input);
+    if (scp) {
+        repoPath = scp[1];
+        transport = "ssh";
+    } else {
+        // Validate the raw authority and path as well: URL() removes dot segments
+        // and default ports, which must not turn an unsupported input into a match.
+        const raw = /^(https:\/\/github\.com|ssh:\/\/(?:git@)?github\.com(?::22)?)\/([^:]+)$/i.exec(input);
+        if (!raw) return undefined;
+        let url: URL;
+        try {
+            url = new URL(input);
+        } catch {
+            return undefined;
+        }
+        if (url.hostname.toLowerCase() !== "github.com" || url.password || url.search || url.hash) return undefined;
+        transport = url.protocol === "https:" ? "https" : "ssh";
+        repoPath = raw[2];
+    }
+
+    // Argo CD's repository matching strips .git, but not a trailing slash.
+    // Do not register canonical HTTPS credentials that cannot match the source.
+    if (transport === "https" && repoPath.endsWith("/")) return undefined;
+    const segments = repoPath.replace(/\/$/, "").split("/");
+    if (segments.length !== 2) return undefined;
+    const [owner, repo] = segments;
+    const repoSlug = repo.replace(/\.git$/i, "");
+    // Enterprise Managed User names include an underscore and enterprise shortcode.
+    if (!/^[a-z0-9](?:[a-z0-9_-]{0,37}[a-z0-9])?$/i.test(owner)) return undefined;
+    if (!/^[a-z0-9._-]+$/i.test(repoSlug) || repoSlug === "." || repoSlug === "..") return undefined;
+
+    return { owner, repoSlug, transport, canonicalHttpsUrl: `https://github.com/${owner}/${repoSlug}.git` };
+}
+
 async function probeGitHubRepoVisibility(repoUrl: string): Promise<"public" | "private" | "unknown"> {
-    const urlMatch = repoUrl.trim().match(/github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?\s*$/i);
-    if (!urlMatch) return "unknown";
-    const [, owner, repoSlug] = urlMatch;
+    const parsed = parseGitHubRepoUrl(repoUrl);
+    if (!parsed) return "unknown";
+    const { owner, repoSlug } = parsed;
 
     let session: vscode.AuthenticationSession | undefined;
     try {
@@ -514,13 +564,16 @@ async function probeGitHubRepoVisibility(repoUrl: string): Promise<"public" | "p
     if (!session) return "unknown";
 
     try {
-        const res = await fetch(`https://api.github.com/repos/${owner}/${repoSlug}`, {
-            headers: {
-                Authorization: `Bearer ${session.accessToken}`,
-                Accept: "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
+        const res = await fetch(
+            `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoSlug)}`,
+            {
+                headers: {
+                    Authorization: `Bearer ${session.accessToken}`,
+                    Accept: "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
             },
-        });
+        );
         if (!res.ok) return "unknown";
         const data = (await res.json()) as { private: boolean };
         return data.private ? "private" : "public";
@@ -546,9 +599,11 @@ async function connectPrivateGitHubRepo(
     kubeConfigFile: string,
     repoUrl: string,
 ): Promise<void> {
-    const urlMatch = repoUrl.trim().match(/github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?\s*$/i);
-    if (!urlMatch) return;
-    const [, owner, repoSlug] = urlMatch;
+    const parsed = parseGitHubRepoUrl(repoUrl);
+    // PATs are HTTPS credentials. An SSH Application needs SSH credentials or
+    // an explicit source URL change; an HTTPS Secret alone would not match it.
+    if (!parsed || parsed.transport !== "https") return;
+    const { owner, repoSlug, canonicalHttpsUrl } = parsed;
 
     // Silently try to resolve the numeric repo ID + GitHub username.
     let repoId: number | undefined;
@@ -560,13 +615,16 @@ async function connectPrivateGitHubRepo(
         });
         if (session) {
             githubUsername = session.account.label;
-            const res = await fetch(`https://api.github.com/repos/${owner}/${repoSlug}`, {
-                headers: {
-                    Authorization: `Bearer ${session.accessToken}`,
-                    Accept: "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2022-11-28",
+            const res = await fetch(
+                `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoSlug)}`,
+                {
+                    headers: {
+                        Authorization: `Bearer ${session.accessToken}`,
+                        Accept: "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
                 },
-            });
+            );
             if (res.ok) {
                 const data = (await res.json()) as { id: number };
                 repoId = data.id;
@@ -597,23 +655,23 @@ async function connectPrivateGitHubRepo(
                 "  • Token name: {2}  (pre-filled)\n" +
                 "  • Repository access: only '{0}/{1}'{3}\n" +
                 "  • Permissions → Contents: Read-only, Metadata: Read-only\n\n" +
-                "After creating the token, paste it in the next prompt.",
+                "Credential destination: {4}\n\nAfter creating the token, paste it in the next prompt.",
             owner,
             repoSlug,
             tokenName,
             repoNote,
+            canonicalHttpsUrl,
         ),
         { modal: true },
         OPEN_GITHUB,
     );
-    if (openAction === OPEN_GITHUB) {
-        await vscode.env.openExternal(vscode.Uri.parse(patUrl));
-    }
+    if (openAction !== OPEN_GITHUB) return;
+    await vscode.env.openExternal(vscode.Uri.parse(patUrl));
 
     // Step 2 — collect the PAT.
     const pat = await vscode.window.showInputBox({
         title: l10n.t("Connect '{0}/{1}' to Argo CD", owner, repoSlug),
-        prompt: l10n.t("Paste the fine-grained PAT you just created"),
+        prompt: l10n.t("Paste the fine-grained PAT for {0}", canonicalHttpsUrl),
         password: true,
         ignoreFocusOut: true,
         validateInput: (v) => (v.trim() ? undefined : l10n.t("PAT cannot be empty")),
@@ -628,7 +686,6 @@ async function connectPrivateGitHubRepo(
         .slice(0, 63);
 
     const username = githubUsername ?? "git";
-    const httpsUrl = repoUrl.trim().startsWith("http") ? repoUrl.trim() : `https://github.com/${owner}/${repoSlug}.git`;
 
     // Keep the PAT out of both temporary files and process arguments.
     const result = await longRunning(l10n.t("Registering repository with Argo CD…"), async () => {
@@ -655,7 +712,7 @@ async function connectPrivateGitHubRepo(
                         labels: { "argocd.argoproj.io/secret-type": "repository" },
                     },
                     type: "Opaque",
-                    stringData: { type: "git", url: httpsUrl, username, password: pat },
+                    stringData: { type: "git", url: canonicalHttpsUrl, username, password: pat },
                 }),
                 sensitiveStdin: true,
             },
@@ -801,7 +858,7 @@ export async function argoCDApplyApp(_context: IActionContext, target: unknown):
         // actually pulls from, so it is the correct target for credential
         // wiring.  The aks-extension/source-repo annotation is informational.
         const repoUrl = doc.spec?.source?.repoURL || "";
-        const isGitHub = /github\.com/i.test(repoUrl);
+        const isGitHub = parseGitHubRepoUrl(repoUrl) !== undefined;
 
         const [authMode, repoVisibility, installMethod] = await Promise.all([
             detectArgoCDAuthMode(kubectl, kubeConfigFile.filePath),
@@ -888,7 +945,7 @@ export async function argoCDPostApplyActions(
             }
         }
 
-        const isGitHub = /github\.com/i.test(repoUrl);
+        const isGitHub = parseGitHubRepoUrl(repoUrl) !== undefined;
         const [detectedAuth, detectedVisibility, detectedInstallMethod] = await Promise.all([
             detectArgoCDAuthMode(kubectl, kubeConfigFilePath),
             isGitHub ? probeGitHubRepoVisibility(repoUrl) : Promise.resolve("unknown" as const),
@@ -942,7 +999,7 @@ export async function argoCDPostApplyActions(
                       } as ActionItem,
                   ]
                 : []),
-            ...(repoVisibility === "private"
+            ...(repoVisibility === "private" && parseGitHubRepoUrl(repoUrl)?.transport === "https"
                 ? [
                       {
                           label: "$(key) Connect Private Repository",
